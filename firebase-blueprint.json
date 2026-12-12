@@ -1,0 +1,586 @@
+{
+  "entities": {
+    "UserMembershipIndex": {
+      "title": "UserMembershipIndex",
+      "description": "Lightweight index of groups a user belongs to, stored under /users/{userId}/memberships/{groupId}",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupId", "groupName", "joinedAt"]
+    },
+    "Group": {
+      "title": "Group",
+      "description": "A club or organization group managed by a parent/owner account",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "memberCount": {
+          "type": "integer"
+        },
+        "totalSessions": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "groupId",
+        "name",
+        "description",
+        "ownerId",
+        "ownerEmail",
+        "ownerName",
+        "memberCount",
+        "totalSessions",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Authorized member of a group stored under /groups/{groupId}/members/{memberId}",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "role": {
+          "type": "string",
+          "enum": ["owner", "member"]
+        },
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "groupId",
+        "groupOwnerId",
+        "email",
+        "displayName",
+        "label",
+        "role",
+        "inviteId",
+        "joinedAt",
+        "updatedAt"
+      ]
+    },
+    "GroupInvite": {
+      "title": "GroupInvite",
+      "description": "Email-targeted invitation to join a group, stored at /invites/{inviteId}",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "groupOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "label": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "accepted", "revoked"]
+        },
+        "invitedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "invitedByEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "submittedCode": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "acceptedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "acceptedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "inviteId",
+        "groupId",
+        "groupName",
+        "groupOwnerId",
+        "email",
+        "label",
+        "status",
+        "invitedByUid",
+        "invitedByEmail",
+        "createdAt",
+        "expiresAt"
+      ]
+    },
+    "InviteSecret": {
+      "title": "InviteSecret",
+      "description": "Owner-only secret verification code for an invite, stored under /groups/{groupId}/inviteSecrets/{inviteId}",
+      "type": "object",
+      "properties": {
+        "inviteId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["inviteId", "groupId", "groupOwnerId", "email", "inviteCode", "createdAt"]
+    },
+    "AttendanceSession": {
+      "title": "AttendanceSession",
+      "description": "QR attendance session with rotating security token under /groups/{groupId}/sessions/{sessionId}",
+      "type": "object",
+      "properties": {
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "closed"]
+        },
+        "activeToken": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "previousToken": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "tokenExpiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "rotationSeconds": {
+          "type": "integer"
+        },
+        "lateAfterMs": {
+          "type": "integer"
+        },
+        "requireLocation": {
+          "type": "boolean"
+        },
+        "locationLat": {
+          "type": "number"
+        },
+        "locationLng": {
+          "type": "number"
+        },
+        "locationRadiusMeters": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sessionId",
+        "groupId",
+        "groupOwnerId",
+        "title",
+        "dateKey",
+        "status",
+        "activeToken",
+        "previousToken",
+        "tokenExpiresAt",
+        "rotationSeconds",
+        "lateAfterMs",
+        "requireLocation",
+        "locationLat",
+        "locationLng",
+        "locationRadiusMeters",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Attendance record for a member in a session under /groups/{groupId}/attendance/{attendanceId}",
+      "type": "object",
+      "properties": {
+        "attendanceId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sessionTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "memberEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "status": {
+          "type": "string",
+          "enum": ["present", "late", "absent", "excused"]
+        },
+        "method": {
+          "type": "string",
+          "enum": ["qr", "manual_code", "owner_edit"]
+        },
+        "scannedToken": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "scannedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "attendanceId",
+        "groupId",
+        "groupOwnerId",
+        "sessionId",
+        "sessionTitle",
+        "dateKey",
+        "uid",
+        "memberName",
+        "memberEmail",
+        "status",
+        "method",
+        "scannedToken",
+        "note",
+        "scannedAt",
+        "updatedAt"
+      ]
+    },
+    "GroupJoinToken": {
+      "title": "GroupJoinToken",
+      "description": "Scannable group invitation QR token stored at /groupJoinTokens/{joinToken}",
+      "type": "object",
+      "properties": {
+        "joinToken": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "groupOwnerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "allowedDomain": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "joinToken",
+        "groupId",
+        "groupName",
+        "groupOwnerId",
+        "enabled",
+        "allowedDomain",
+        "createdAt",
+        "expiresAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/memberships/{groupId}": {
+      "schema": { "$ref": "#/entities/UserMembershipIndex" },
+      "description": "User's private list of joined group IDs"
+    },
+    "/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/Group" },
+      "description": "Club groups with owner metadata and summary counters"
+    },
+    "/groups/{groupId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Group member records keyed by user UID"
+    },
+    "/invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/GroupInvite" },
+      "description": "Email-targeted invitations (without secret verification code)"
+    },
+    "/groups/{groupId}/inviteSecrets/{inviteId}": {
+      "schema": { "$ref": "#/entities/InviteSecret" },
+      "description": "Owner-only secret invite verification codes"
+    },
+    "/groups/{groupId}/sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "QR attendance sessions with rotating tokens"
+    },
+    "/groups/{groupId}/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/AttendanceRecord" },
+      "description": "Member attendance records keyed by {sessionId}_{uid}"
+    },
+    "/groupJoinTokens/{joinToken}": {
+      "schema": { "$ref": "#/entities/GroupJoinToken" },
+      "description": "Scannable group invitation QR tokens with expiration and optional domain guard"
+    }
+  }
+}

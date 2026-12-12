@@ -1,0 +1,587 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+    function userEmailLower() {
+      return request.auth.token.email.lower();
+    }
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidAttendanceDocId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 254 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+    function isValidDateKey(val) {
+      return val is string && val.size() == 10 && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    // Group relational helpers (only for get/create/update/delete, never inside allow list)
+    function groupDoc(groupId) {
+      return get(/databases/$(database)/documents/groups/$(groupId));
+    }
+    function groupDocAfter(groupId) {
+      return getAfter(/databases/$(database)/documents/groups/$(groupId));
+    }
+    function isGroupOwner(groupId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        groupDoc(groupId).data.ownerId == request.auth.uid;
+    }
+    function isGroupMember(groupId) {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) ||
+        isGroupOwner(groupId)
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidMembershipIndex(data, groupId) {
+      return data.keys().hasAll(['groupId', 'groupName', 'joinedAt']) &&
+        data.keys().hasOnly(['groupId', 'groupName', 'joinedAt']) &&
+        data.groupId == groupId &&
+        isValidId(data.groupId) &&
+        data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 80 &&
+        data.joinedAt is timestamp;
+    }
+
+    function isValidGroup(data, groupId) {
+      return data.keys().hasAll([
+          'groupId', 'name', 'description', 'ownerId', 'ownerEmail',
+          'ownerName', 'memberCount', 'totalSessions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'groupId', 'name', 'description', 'ownerId', 'ownerEmail',
+          'ownerName', 'memberCount', 'totalSessions', 'createdAt', 'updatedAt'
+        ]) &&
+        data.groupId == groupId &&
+        isValidId(data.groupId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.description is string && data.description.size() <= 240 &&
+        isValidId(data.ownerId) &&
+        isValidEmail(data.ownerEmail) &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+        data.memberCount is int && data.memberCount >= 0 && data.memberCount <= 2000 &&
+        data.totalSessions is int && data.totalSessions >= 0 && data.totalSessions <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, groupId, memberId) {
+      return data.keys().hasAll([
+          'uid', 'groupId', 'groupOwnerId', 'email', 'displayName',
+          'label', 'role', 'inviteId', 'joinedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'groupId', 'groupOwnerId', 'email', 'displayName',
+          'label', 'role', 'inviteId', 'joinedAt', 'updatedAt'
+        ]) &&
+        data.uid == memberId &&
+        isValidId(data.uid) &&
+        data.groupId == groupId &&
+        isValidId(data.groupId) &&
+        isValidId(data.groupOwnerId) &&
+        isValidEmail(data.email) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.label is string && data.label.size() <= 60 &&
+        data.role in ['owner', 'member'] &&
+        isValidId(data.inviteId) &&
+        data.joinedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data, inviteId) {
+      return data.keys().hasAll([
+          'inviteId', 'groupId', 'groupName', 'groupOwnerId', 'email',
+          'label', 'status', 'invitedByUid', 'invitedByEmail', 'createdAt', 'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'inviteId', 'groupId', 'groupName', 'groupOwnerId', 'email',
+          'label', 'status', 'invitedByUid', 'invitedByEmail',
+          'submittedCode', 'acceptedByUid', 'createdAt', 'expiresAt', 'acceptedAt'
+        ]) &&
+        data.inviteId == inviteId &&
+        isValidId(data.inviteId) &&
+        isValidId(data.groupId) &&
+        data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 80 &&
+        isValidId(data.groupOwnerId) &&
+        isValidEmail(data.email) &&
+        data.label is string && data.label.size() <= 60 &&
+        data.status in ['pending', 'accepted', 'revoked'] &&
+        isValidId(data.invitedByUid) &&
+        isValidEmail(data.invitedByEmail) &&
+        (!('submittedCode' in data) || (data.submittedCode is string && data.submittedCode.size() <= 16)) &&
+        (!('acceptedByUid' in data) || (data.acceptedByUid is string && data.acceptedByUid.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp &&
+        (!('acceptedAt' in data) || data.acceptedAt is timestamp);
+    }
+
+    function isValidInviteSecret(data, groupId, inviteId) {
+      return data.keys().hasAll(['inviteId', 'groupId', 'groupOwnerId', 'email', 'inviteCode', 'createdAt']) &&
+        data.keys().hasOnly(['inviteId', 'groupId', 'groupOwnerId', 'email', 'inviteCode', 'createdAt']) &&
+        data.inviteId == inviteId &&
+        isValidId(data.inviteId) &&
+        data.groupId == groupId &&
+        isValidId(data.groupId) &&
+        isValidId(data.groupOwnerId) &&
+        isValidEmail(data.email) &&
+        data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 16 &&
+        data.inviteCode.matches('^[A-Z0-9]+$') &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSession(data, groupId, sessionId) {
+      return data.keys().hasAll([
+          'sessionId', 'groupId', 'groupOwnerId', 'title', 'dateKey', 'status',
+          'activeToken', 'previousToken', 'tokenExpiresAt', 'rotationSeconds',
+          'lateAfterMs', 'requireLocation', 'locationLat', 'locationLng',
+          'locationRadiusMeters', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionId', 'groupId', 'groupOwnerId', 'title', 'dateKey', 'status',
+          'activeToken', 'previousToken', 'tokenExpiresAt', 'rotationSeconds',
+          'lateAfterMs', 'requireLocation', 'locationLat', 'locationLng',
+          'locationRadiusMeters', 'createdAt', 'updatedAt'
+        ]) &&
+        data.sessionId == sessionId &&
+        isValidId(data.sessionId) &&
+        data.groupId == groupId &&
+        isValidId(data.groupId) &&
+        isValidId(data.groupOwnerId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+        isValidDateKey(data.dateKey) &&
+        data.status in ['active', 'closed'] &&
+        data.activeToken is string && data.activeToken.size() >= 6 && data.activeToken.size() <= 32 &&
+        data.activeToken.matches('^[A-Z0-9]+$') &&
+        data.previousToken is string && data.previousToken.size() <= 32 &&
+        data.tokenExpiresAt is timestamp &&
+        data.rotationSeconds is int && data.rotationSeconds >= 10 && data.rotationSeconds <= 600 &&
+        data.lateAfterMs is int && data.lateAfterMs >= 0 &&
+        data.requireLocation is bool &&
+        data.locationLat is number && data.locationLat >= -90 && data.locationLat <= 90 &&
+        data.locationLng is number && data.locationLng >= -180 && data.locationLng <= 180 &&
+        data.locationRadiusMeters is int && data.locationRadiusMeters >= 10 && data.locationRadiusMeters <= 10000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAttendance(data, groupId, attendanceId) {
+      return data.keys().hasAll([
+          'attendanceId', 'groupId', 'groupOwnerId', 'sessionId', 'sessionTitle',
+          'dateKey', 'uid', 'memberName', 'memberEmail', 'status', 'method',
+          'scannedToken', 'note', 'scannedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'attendanceId', 'groupId', 'groupOwnerId', 'sessionId', 'sessionTitle',
+          'dateKey', 'uid', 'memberName', 'memberEmail', 'status', 'method',
+          'scannedToken', 'note', 'scannedAt', 'updatedAt'
+        ]) &&
+        data.attendanceId == attendanceId &&
+        isValidAttendanceDocId(data.attendanceId) &&
+        data.groupId == groupId &&
+        isValidId(data.groupId) &&
+        isValidId(data.groupOwnerId) &&
+        isValidId(data.sessionId) &&
+        data.sessionTitle is string && data.sessionTitle.size() >= 1 && data.sessionTitle.size() <= 80 &&
+        isValidDateKey(data.dateKey) &&
+        isValidId(data.uid) &&
+        data.attendanceId == data.sessionId + '_' + data.uid &&
+        data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 80 &&
+        isValidEmail(data.memberEmail) &&
+        data.status in ['present', 'late', 'absent', 'excused'] &&
+        data.method in ['qr', 'manual_code', 'owner_edit'] &&
+        data.scannedToken is string && data.scannedToken.size() <= 32 &&
+        data.note is string && data.note.size() <= 200 &&
+        data.scannedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // User's private group membership index
+    match /users/{userId}/memberships/{groupId} {
+      allow get: if isVerifiedUser() && request.auth.uid == userId && isValidId(userId) && isValidId(groupId);
+      allow list: if isVerifiedUser() && request.auth.uid == userId && isValidId(userId);
+      allow create: if isVerifiedUser() &&
+        request.auth.uid == userId &&
+        isValidId(userId) &&
+        isValidId(groupId) &&
+        isValidMembershipIndex(incoming(), groupId) &&
+        incoming().joinedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(userId));
+      allow update: if isVerifiedUser() &&
+        request.auth.uid == userId &&
+        isValidId(userId) &&
+        isValidId(groupId) &&
+        isValidMembershipIndex(incoming(), groupId) &&
+        incoming().groupId == existing().groupId &&
+        incoming().joinedAt == existing().joinedAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['groupName']);
+      allow delete: if isVerifiedUser() && request.auth.uid == userId && isValidId(userId) && isValidId(groupId);
+    }
+
+    // Groups
+    match /groups/{groupId} {
+      allow get: if isValidId(groupId) && isGroupMember(groupId);
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        isValidGroup(incoming(), groupId) &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().ownerEmail.lower() == userEmailLower() &&
+        incoming().memberCount == 1 &&
+        incoming().totalSessions == 0 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(groupId) &&
+        isValidGroup(incoming(), groupId) &&
+        incoming().groupId == existing().groupId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Action 1: Owner updates group metadata or counters
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberCount', 'totalSessions', 'updatedAt'])
+          ) ||
+          // Action 2: Owner transfers group ownership atomically to an existing verified member
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().ownerId != existing().ownerId &&
+            exists(/databases/$(database)/documents/groups/$(groupId)/members/$(incoming().ownerId)) &&
+            getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(incoming().ownerId)).data.role == 'owner' &&
+            getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(existing().ownerId)).data.role == 'member' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerEmail', 'ownerName', 'updatedAt'])
+          ) ||
+          // Action 3: Invited member increments memberCount atomically while joining
+          (
+            incoming().ownerId == existing().ownerId &&
+            incoming().memberCount == existing().memberCount + 1 &&
+            existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+            !exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(groupId) && existing().ownerId == request.auth.uid;
+
+      // Group Members
+      match /members/{memberId} {
+        allow get: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() && (
+          request.auth.uid == memberId ||
+          isGroupOwner(groupId)
+        );
+        allow list: if isVerifiedUser() && (
+          resource.data.groupOwnerId == request.auth.uid ||
+          resource.data.uid == request.auth.uid
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(memberId) &&
+          isValidMember(incoming(), groupId, memberId) &&
+          incoming().uid == request.auth.uid &&
+          incoming().email.lower() == userEmailLower() &&
+          incoming().joinedAt == request.time &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action 1: Owner bootstrap during group creation
+            (
+              incoming().role == 'owner' &&
+              incoming().inviteId == 'owner_bootstrap' &&
+              incoming().groupOwnerId == request.auth.uid &&
+              groupDocAfter(groupId).data.ownerId == request.auth.uid
+            ) ||
+            // Action 2: Invited student verified with email + secret invite code
+            (
+              incoming().role == 'member' &&
+              incoming().inviteId != 'owner_bootstrap' &&
+              incoming().groupOwnerId == groupDoc(groupId).data.ownerId &&
+              exists(/databases/$(database)/documents/invites/$(incoming().inviteId)) &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.groupId == groupId &&
+              get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == userEmailLower() &&
+              getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'accepted' &&
+              getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.acceptedByUid == request.auth.uid
+            )
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(memberId) &&
+          isValidMember(incoming(), groupId, memberId) &&
+          incoming().uid == existing().uid &&
+          incoming().groupId == existing().groupId &&
+          incoming().email == existing().email &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action 1: Current owner updates label or syncs groupOwnerId
+            (
+              isGroupOwner(groupId) &&
+              incoming().role == existing().role &&
+              incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['label', 'groupOwnerId', 'updatedAt'])
+            ) ||
+            // Action 2: Atomic ownership transfer role change by previous owner
+            (
+              isGroupOwner(groupId) &&
+              groupDocAfter(groupId).data.ownerId != request.auth.uid &&
+              incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
+              (
+                (memberId == request.auth.uid && incoming().role == 'member') ||
+                (memberId == groupDocAfter(groupId).data.ownerId && incoming().role == 'owner') ||
+                (incoming().role == existing().role)
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'groupOwnerId', 'updatedAt'])
+            ) ||
+            // Action 3: Member updates own displayName
+            (
+              request.auth.uid == memberId &&
+              incoming().role == existing().role &&
+              incoming().groupOwnerId == existing().groupOwnerId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(memberId) &&
+          isGroupOwner(groupId) &&
+          memberId != request.auth.uid;
+      }
+
+      // Owner-only secret invite codes
+      match /inviteSecrets/{inviteId} {
+        allow get, list: if isVerifiedUser() && resource.data.groupOwnerId == request.auth.uid;
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(inviteId) &&
+          isValidInviteSecret(incoming(), groupId, inviteId) &&
+          isGroupOwner(groupId) &&
+          incoming().groupOwnerId == request.auth.uid &&
+          incoming().createdAt == request.time;
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(inviteId) &&
+          isValidInviteSecret(incoming(), groupId, inviteId) &&
+          isGroupOwner(groupId) &&
+          incoming().inviteId == existing().inviteId &&
+          incoming().groupId == existing().groupId &&
+          incoming().email == existing().email &&
+          incoming().inviteCode == existing().inviteCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['groupOwnerId']);
+        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidId(inviteId) && isGroupOwner(groupId);
+      }
+
+      // Attendance Sessions
+      match /sessions/{sessionId} {
+        allow get: if isValidId(groupId) && isValidId(sessionId) && isGroupMember(groupId);
+        allow list: if isVerifiedUser() && resource.data.groupOwnerId == request.auth.uid;
+
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(sessionId) &&
+          isValidSession(incoming(), groupId, sessionId) &&
+          isGroupOwner(groupId) &&
+          incoming().groupOwnerId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidId(sessionId) &&
+          isValidSession(incoming(), groupId, sessionId) &&
+          isGroupOwner(groupId) &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().groupId == existing().groupId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Rotate token, close session, or update late cutoff / title
+            (
+              incoming().groupOwnerId == existing().groupOwnerId &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'title', 'status', 'activeToken', 'previousToken',
+                'tokenExpiresAt', 'rotationSeconds', 'lateAfterMs', 'updatedAt'
+              ])
+            ) ||
+            // Sync groupOwnerId during/after ownership transfer
+            (
+              incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['groupOwnerId', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidId(sessionId) && isGroupOwner(groupId);
+      }
+
+      // Attendance Records
+      match /attendance/{attendanceId} {
+        allow get: if isValidId(groupId) && isValidAttendanceDocId(attendanceId) && isVerifiedUser() && (
+          resource.data.uid == request.auth.uid || isGroupOwner(groupId)
+        );
+        allow list: if isVerifiedUser() && (
+          resource.data.groupOwnerId == request.auth.uid ||
+          resource.data.uid == request.auth.uid
+        );
+
+        allow create: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidAttendanceDocId(attendanceId) &&
+          isValidAttendance(incoming(), groupId, attendanceId) &&
+          exists(/databases/$(database)/documents/groups/$(groupId)/sessions/$(incoming().sessionId)) &&
+          incoming().groupOwnerId == groupDoc(groupId).data.ownerId &&
+          (
+            // Action 1: Member self check-in via live QR or manual session code
+            (
+              isGroupMember(groupId) &&
+              incoming().uid == request.auth.uid &&
+              incoming().memberEmail.lower() == userEmailLower() &&
+              incoming().status in ['present', 'late'] &&
+              incoming().method in ['qr', 'manual_code'] &&
+              incoming().scannedAt == request.time &&
+              incoming().updatedAt == request.time &&
+              get(/databases/$(database)/documents/groups/$(groupId)/sessions/$(incoming().sessionId)).data.status == 'active' &&
+              request.time <= get(/databases/$(database)/documents/groups/$(groupId)/sessions/$(incoming().sessionId)).data.tokenExpiresAt &&
+              (
+                incoming().scannedToken == get(/databases/$(database)/documents/groups/$(groupId)/sessions/$(incoming().sessionId)).data.activeToken ||
+                (
+                  get(/databases/$(database)/documents/groups/$(groupId)/sessions/$(incoming().sessionId)).data.previousToken != '' &&
+                  incoming().scannedToken == get(/databases/$(database)/documents/groups/$(groupId)/sessions/$(incoming().sessionId)).data.previousToken
+                )
+              )
+            ) ||
+            // Action 2: Owner manually logs attendance/absence/excused
+            (
+              isGroupOwner(groupId) &&
+              exists(/databases/$(database)/documents/groups/$(groupId)/members/$(incoming().uid)) &&
+              incoming().method == 'owner_edit' &&
+              incoming().scannedAt == request.time &&
+              incoming().updatedAt == request.time
+            )
+          );
+
+        allow update: if isVerifiedUser() &&
+          isValidId(groupId) &&
+          isValidAttendanceDocId(attendanceId) &&
+          isValidAttendance(incoming(), groupId, attendanceId) &&
+          incoming().attendanceId == existing().attendanceId &&
+          incoming().groupId == existing().groupId &&
+          incoming().sessionId == existing().sessionId &&
+          incoming().uid == existing().uid &&
+          incoming().scannedAt == existing().scannedAt &&
+          incoming().updatedAt == request.time &&
+          (
+            // Action 1: Owner updates status/note or syncs groupOwnerId
+            (
+              isGroupOwner(groupId) &&
+              incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'method', 'groupOwnerId', 'updatedAt'])
+            ) ||
+            // Action 2: Member updates own memo note only
+            (
+              existing().uid == request.auth.uid &&
+              incoming().groupOwnerId == existing().groupOwnerId &&
+              incoming().status == existing().status &&
+              incoming().method == existing().method &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt'])
+            )
+          );
+
+        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidAttendanceDocId(attendanceId) && isGroupOwner(groupId);
+      }
+    }
+
+    // Email-targeted Invitations (top-level for email lookup)
+    match /invites/{inviteId} {
+      allow get: if isValidId(inviteId) && isVerifiedUser() && (
+        resource.data.groupOwnerId == request.auth.uid ||
+        resource.data.email == userEmailLower()
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.groupOwnerId == request.auth.uid ||
+        resource.data.email == userEmailLower()
+      );
+
+      allow create: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidInvite(incoming(), inviteId) &&
+        isGroupOwner(incoming().groupId) &&
+        incoming().groupOwnerId == request.auth.uid &&
+        incoming().invitedByUid == request.auth.uid &&
+        incoming().invitedByEmail.lower() == userEmailLower() &&
+        incoming().status == 'pending' &&
+        !('submittedCode' in incoming()) &&
+        !('acceptedByUid' in incoming()) &&
+        !('acceptedAt' in incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt > request.time &&
+        existsAfter(/databases/$(database)/documents/groups/$(incoming().groupId)/inviteSecrets/$(inviteId));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(inviteId) &&
+        isValidInvite(incoming(), inviteId) &&
+        incoming().inviteId == existing().inviteId &&
+        incoming().groupId == existing().groupId &&
+        incoming().email == existing().email &&
+        incoming().invitedByUid == existing().invitedByUid &&
+        incoming().invitedByEmail == existing().invitedByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          // Action 1: Invited user verifies email + secret invite code to accept (only from pending)
+          (
+            existing().status == 'pending' &&
+            request.time <= existing().expiresAt &&
+            existing().email == userEmailLower() &&
+            incoming().status == 'accepted' &&
+            incoming().acceptedByUid == request.auth.uid &&
+            incoming().acceptedAt == request.time &&
+            'submittedCode' in incoming() &&
+            get(/databases/$(database)/documents/groups/$(existing().groupId)/inviteSecrets/$(inviteId)).data.inviteCode == incoming().submittedCode &&
+            existsAfter(/databases/$(database)/documents/groups/$(existing().groupId)/members/$(request.auth.uid)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedCode', 'acceptedByUid', 'acceptedAt'])
+          ) ||
+          // Action 2: Owner revokes a pending invite
+          (
+            existing().status == 'pending' &&
+            isGroupOwner(existing().groupId) &&
+            incoming().status == 'revoked' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          ) ||
+          // Action 3: Owner syncs groupOwnerId during/after ownership transfer
+          (
+            isGroupOwner(existing().groupId) &&
+            incoming().groupOwnerId == groupDocAfter(existing().groupId).data.ownerId &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['groupOwnerId'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(inviteId) && isGroupOwner(existing().groupId);
+    }
+  }
+}

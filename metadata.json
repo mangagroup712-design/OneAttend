@@ -1,0 +1,6 @@
+{
+  "name": "OneActiv | 部活出欠管理システム",
+  "description": "OneActivは動的QRコードとGoogle認証で安全に部活の出欠席を記録・グラフ化・CSV出力できる出欠管理アプリです。",
+  "requestFramePermissions": ["camera", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

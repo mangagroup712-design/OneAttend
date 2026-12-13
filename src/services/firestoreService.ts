@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   increment,
   onSnapshot,
@@ -49,6 +50,21 @@ function tsToMs(val: unknown): number {
   return 0;
 }
 
+function mapGroupDocData(groupId: string, d: Record<string, unknown>): ClubGroup {
+  return {
+    groupId: String(d.groupId ?? groupId),
+    name: String(d.name ?? ''),
+    description: String(d.description ?? ''),
+    ownerId: String(d.ownerId ?? ''),
+    ownerEmail: String(d.ownerEmail ?? ''),
+    ownerName: String(d.ownerName ?? ''),
+    memberCount: Number(d.memberCount ?? 0),
+    totalSessions: Number(d.totalSessions ?? 0),
+    createdAtMs: tsToMs(d.createdAt),
+    updatedAtMs: tsToMs(d.updatedAt),
+  };
+}
+
 export function subscribeUserMemberships(
   uid: string,
   onData: (items: UserMembershipIndex[]) => void,
@@ -72,6 +88,23 @@ export function subscribeUserMemberships(
   );
 }
 
+export function subscribeOwnedGroups(
+  ownerUid: string,
+  onData: (groups: ClubGroup[]) => void,
+): Unsubscribe {
+  const path = 'groups';
+  const q = query(collection(db, 'groups'), where('ownerId', '==', ownerUid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((docSnap) => mapGroupDocData(docSnap.id, docSnap.data()));
+      list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+      onData(list);
+    },
+    (err) => handleFirestoreError(err, OperationType.LIST, path),
+  );
+}
+
 export function subscribeGroup(
   groupId: string,
   onData: (group: ClubGroup | null) => void,
@@ -85,30 +118,61 @@ export function subscribeGroup(
         onData(null);
         return;
       }
-      const d = snap.data();
-      onData({
-        groupId: String(d.groupId ?? snap.id),
-        name: String(d.name ?? ''),
-        description: String(d.description ?? ''),
-        ownerId: String(d.ownerId ?? ''),
-        ownerEmail: String(d.ownerEmail ?? ''),
-        ownerName: String(d.ownerName ?? ''),
-        memberCount: Number(d.memberCount ?? 0),
-        totalSessions: Number(d.totalSessions ?? 0),
-        createdAtMs: tsToMs(d.createdAt),
-        updatedAtMs: tsToMs(d.updatedAt),
-      });
+      onData(mapGroupDocData(snap.id, snap.data()));
     },
     (err) => {
       const msg = err instanceof Error ? err.message : String(err);
       if (onPermissionDenied && (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions'))) {
-        onData(null);
         onPermissionDenied();
         return;
       }
       handleFirestoreError(err, OperationType.GET, path);
     },
   );
+}
+
+export async function verifyMemberExistsOnServer(groupId: string, uid: string): Promise<boolean | null> {
+  try {
+    const snap = await getDocFromServer(doc(db, 'groups', groupId, 'members', uid));
+    return snap.exists();
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchGroupByIdSafe(groupId: string): Promise<ClubGroup | null> {
+  try {
+    const snap = await getDoc(doc(db, 'groups', groupId));
+    if (!snap.exists()) return null;
+    return mapGroupDocData(snap.id, snap.data());
+  } catch {
+    return null;
+  }
+}
+
+export async function ensureMembershipIndexInFirestore(
+  uid: string,
+  groupId: string,
+  groupName: string,
+): Promise<void> {
+  const ref = doc(db, 'users', uid, 'memberships', groupId);
+  const cleanName = groupName.trim().slice(0, BLUEPRINT_LIMITS.GROUP_NAME_MAX) || 'クラス';
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        groupId,
+        groupName: cleanName,
+        joinedAt: serverTimestamp(),
+      });
+    } else if (String(snap.data().groupName ?? '') !== cleanName) {
+      await updateDoc(ref, {
+        groupName: cleanName,
+      });
+    }
+  } catch {
+    // Non-fatal repair attempt
+  }
 }
 
 export function subscribeActiveSessionForGroup(
@@ -120,11 +184,13 @@ export function subscribeActiveSessionForGroup(
   const q = query(
     collection(db, 'groups', groupId, 'sessions'),
     where('groupOwnerId', '==', ownerUid),
-    where('status', '==', 'active'),
   );
   return onSnapshot(
     q,
-    (snap) => onData(!snap.empty),
+    (snap) => {
+      const hasActive = snap.docs.some((d) => d.data().status === 'active');
+      onData(hasActive);
+    },
     (err) => handleFirestoreError(err, OperationType.LIST, path),
   );
 }
@@ -281,11 +347,11 @@ export function subscribeGroupInvitesAsOwner(
   const q = query(
     collection(db, 'invites'),
     where('groupOwnerId', '==', ownerUid),
-    where('groupId', '==', groupId),
   );
   return onSnapshot(
     q,
     async (snap) => {
+      const groupDocs = snap.docs.filter((docSnap) => String(docSnap.data().groupId ?? '') === groupId);
       const secretMap = new Map<string, string>();
       try {
         const secretsSnap = await getDocs(
@@ -298,7 +364,7 @@ export function subscribeGroupInvitesAsOwner(
         handleFirestoreError(err, OperationType.LIST, `groups/${groupId}/inviteSecrets`);
       }
 
-      const list: GroupInvite[] = snap.docs.map((docSnap) => {
+      const list: GroupInvite[] = groupDocs.map((docSnap) => {
         const d = docSnap.data();
         return {
           inviteId: String(d.inviteId ?? docSnap.id),
@@ -323,7 +389,7 @@ export function subscribeGroupInvitesAsOwner(
   );
 }
 
-export function subscribeMyPendingInvites(
+export function subscribeMyAllInvites(
   userEmail: string,
   onData: (invites: GroupInvite[]) => void,
 ): Unsubscribe {
@@ -333,30 +399,38 @@ export function subscribeMyPendingInvites(
   return onSnapshot(
     q,
     (snap) => {
-      const now = Date.now();
-      const list: GroupInvite[] = snap.docs
-        .map((docSnap) => {
-          const d = docSnap.data();
-          return {
-            inviteId: String(d.inviteId ?? docSnap.id),
-            groupId: String(d.groupId ?? ''),
-            groupName: String(d.groupName ?? ''),
-            groupOwnerId: String(d.groupOwnerId ?? ''),
-            email: String(d.email ?? ''),
-            label: String(d.label ?? ''),
-            status: (d.status === 'accepted' ? 'accepted' : d.status === 'revoked' ? 'revoked' : 'pending') as 'pending' | 'accepted' | 'revoked',
-            invitedByUid: String(d.invitedByUid ?? ''),
-            invitedByEmail: String(d.invitedByEmail ?? ''),
-            createdAtMs: tsToMs(d.createdAt),
-            expiresAtMs: tsToMs(d.expiresAt),
-          };
-        })
-        .filter((inv) => inv.status === 'pending' && inv.expiresAtMs > now);
+      const list: GroupInvite[] = snap.docs.map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          inviteId: String(d.inviteId ?? docSnap.id),
+          groupId: String(d.groupId ?? ''),
+          groupName: String(d.groupName ?? ''),
+          groupOwnerId: String(d.groupOwnerId ?? ''),
+          email: String(d.email ?? ''),
+          label: String(d.label ?? ''),
+          status: (d.status === 'accepted' ? 'accepted' : d.status === 'revoked' ? 'revoked' : 'pending') as 'pending' | 'accepted' | 'revoked',
+          invitedByUid: String(d.invitedByUid ?? ''),
+          invitedByEmail: String(d.invitedByEmail ?? ''),
+          createdAtMs: tsToMs(d.createdAt),
+          expiresAtMs: tsToMs(d.expiresAt),
+          acceptedAtMs: tsToMs(d.acceptedAt),
+        };
+      });
       list.sort((a, b) => b.createdAtMs - a.createdAtMs);
       onData(list);
     },
     (err) => handleFirestoreError(err, OperationType.LIST, path),
   );
+}
+
+export function subscribeMyPendingInvites(
+  userEmail: string,
+  onData: (invites: GroupInvite[]) => void,
+): Unsubscribe {
+  return subscribeMyAllInvites(userEmail, (list) => {
+    const now = Date.now();
+    onData(list.filter((inv) => inv.status === 'pending' && inv.expiresAtMs > now));
+  });
 }
 
 export async function createGroupInFirestore(
@@ -403,10 +477,30 @@ export async function createGroupInFirestore(
 
   try {
     await batch.commit();
-    return groupId;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `groups/${groupId}`);
   }
+
+  // Best-effort initial join QR token so new classes have a ready-to-share QR immediately
+  try {
+    const joinToken = generateSecurityToken(16);
+    const expiresAtMs = Date.now() + 30 * 86400_000;
+    await setDoc(doc(db, 'groupJoinTokens', joinToken), {
+      joinToken,
+      groupId,
+      groupName: trimmedName,
+      groupOwnerId: user.uid,
+      enabled: true,
+      allowedDomain: '',
+      createdAt: serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(expiresAtMs),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking; owner can issue one later inside MemberManagementPanel
+  }
+
+  return groupId;
 }
 
 export async function inviteMemberInFirestore(
@@ -456,7 +550,7 @@ export async function acceptInviteInFirestore(
   user: UserProfile,
   invite: GroupInvite,
   verificationCode: string,
-): Promise<{ alreadyMember: boolean }> {
+): Promise<{ alreadyMember: boolean; group: ClubGroup | null }> {
   const cleanCode = verificationCode.trim().toUpperCase();
   const emailLower = normalizeEmail(user.email);
   const displayName = (user.displayName?.trim() || emailLower.split('@')[0] || 'メンバー').slice(
@@ -473,7 +567,9 @@ export async function acceptInviteInFirestore(
     handleFirestoreError(err, OperationType.GET, `groups/${invite.groupId}/members/${user.uid}`);
   }
   if (existingMember.exists()) {
-    return { alreadyMember: true };
+    await ensureMembershipIndexInFirestore(user.uid, invite.groupId, invite.groupName);
+    const group = await fetchGroupByIdSafe(invite.groupId);
+    return { alreadyMember: true, group };
   }
 
   const batch = writeBatch(db);
@@ -507,7 +603,8 @@ export async function acceptInviteInFirestore(
 
   try {
     await batch.commit();
-    return { alreadyMember: false };
+    const group = await fetchGroupByIdSafe(invite.groupId);
+    return { alreadyMember: false, group };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `invites/${invite.inviteId}`);
   }
@@ -561,9 +658,9 @@ export async function transferOwnershipInFirestore(
     getDocs(query(collection(db, 'groups', group.groupId, 'members'), where('groupOwnerId', '==', currentOwnerUid))),
     getDocs(query(collection(db, 'groups', group.groupId, 'sessions'), where('groupOwnerId', '==', currentOwnerUid))),
     getDocs(query(collection(db, 'groups', group.groupId, 'attendance'), where('groupOwnerId', '==', currentOwnerUid))),
-    getDocs(query(collection(db, 'invites'), where('groupOwnerId', '==', currentOwnerUid), where('groupId', '==', group.groupId))),
+    getDocs(query(collection(db, 'invites'), where('groupOwnerId', '==', currentOwnerUid))),
     getDocs(query(collection(db, 'groups', group.groupId, 'inviteSecrets'), where('groupOwnerId', '==', currentOwnerUid))),
-    getDocs(query(collection(db, 'groupJoinTokens'), where('groupOwnerId', '==', currentOwnerUid), where('groupId', '==', group.groupId))),
+    getDocs(query(collection(db, 'groupJoinTokens'), where('groupOwnerId', '==', currentOwnerUid))),
   ]);
 
   let ops = 1;
@@ -587,6 +684,7 @@ export async function transferOwnershipInFirestore(
   }
   for (const d of invitesSnap.docs) {
     if (ops >= maxBatchOps) break;
+    if (String(d.data().groupId ?? '') !== group.groupId) continue;
     batch.update(d.ref, { groupOwnerId: newOwner.uid });
     ops += 1;
   }
@@ -597,6 +695,7 @@ export async function transferOwnershipInFirestore(
   }
   for (const d of joinTokensSnap.docs) {
     if (ops >= maxBatchOps) break;
+    if (String(d.data().groupId ?? '') !== group.groupId) continue;
     batch.update(d.ref, { groupOwnerId: newOwner.uid, updatedAt: serverTimestamp() });
     ops += 1;
   }
@@ -817,16 +916,16 @@ export function subscribeGroupJoinTokenAsOwner(
   const q = query(
     collection(db, 'groupJoinTokens'),
     where('groupOwnerId', '==', ownerUid),
-    where('groupId', '==', groupId),
   );
   return onSnapshot(
     q,
     (snap) => {
-      if (snap.empty) {
+      const matchingDocs = snap.docs.filter((docSnap) => String(docSnap.data().groupId ?? '') === groupId);
+      if (matchingDocs.length === 0) {
         onData(null);
         return;
       }
-      const list: GroupJoinToken[] = snap.docs.map((docSnap) => {
+      const list: GroupJoinToken[] = matchingDocs.map((docSnap) => {
         const d = docSnap.data();
         return {
           joinToken: String(d.joinToken ?? docSnap.id),
@@ -851,7 +950,7 @@ export async function createOrRotateGroupJoinTokenInFirestore(
   group: ClubGroup,
   ownerUid: string,
   allowedDomainInput: string,
-  ttlDays = 7,
+  ttlDays = 30,
 ): Promise<GroupJoinToken> {
   const cleanDomain = normalizeAllowedDomain(allowedDomainInput);
   const joinToken = generateSecurityToken(16);
@@ -862,13 +961,14 @@ export async function createOrRotateGroupJoinTokenInFirestore(
     query(
       collection(db, 'groupJoinTokens'),
       where('groupOwnerId', '==', ownerUid),
-      where('groupId', '==', group.groupId),
     ),
   );
 
   const batch = writeBatch(db);
   for (const d of existingSnap.docs) {
-    batch.delete(d.ref);
+    if (String(d.data().groupId ?? '') === group.groupId) {
+      batch.delete(d.ref);
+    }
   }
   batch.set(doc(db, 'groupJoinTokens', joinToken), {
     joinToken,
@@ -943,7 +1043,7 @@ export async function fetchGroupJoinTokenInfo(joinToken: string): Promise<GroupJ
 export async function joinGroupWithTokenInFirestore(
   user: UserProfile,
   joinToken: string,
-): Promise<{ groupId: string; groupName: string; alreadyMember: boolean }> {
+): Promise<{ groupId: string; groupName: string; alreadyMember: boolean; group: ClubGroup | null }> {
   const info = await fetchGroupJoinTokenInfo(joinToken);
   if (!info) {
     throw new Error('招待用QRコードが見つからないか、無効化されています。');
@@ -970,7 +1070,9 @@ export async function joinGroupWithTokenInFirestore(
     handleFirestoreError(err, OperationType.GET, `groups/${info.groupId}/members/${user.uid}`);
   }
   if (existingMember.exists()) {
-    return { groupId: info.groupId, groupName: info.groupName, alreadyMember: true };
+    await ensureMembershipIndexInFirestore(user.uid, info.groupId, info.groupName);
+    const group = await fetchGroupByIdSafe(info.groupId);
+    return { groupId: info.groupId, groupName: info.groupName, alreadyMember: true, group };
   }
 
   const displayName = (user.displayName?.trim() || emailLower.split('@')[0] || 'メンバー').slice(
@@ -1003,7 +1105,8 @@ export async function joinGroupWithTokenInFirestore(
 
   try {
     await batch.commit();
-    return { groupId: info.groupId, groupName: info.groupName, alreadyMember: false };
+    const group = await fetchGroupByIdSafe(info.groupId);
+    return { groupId: info.groupId, groupName: info.groupName, alreadyMember: false, group };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `groups/${info.groupId}/members/${user.uid}`);
   }

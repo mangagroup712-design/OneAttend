@@ -248,15 +248,30 @@ service cloud.firestore {
         isValidId(groupId) &&
         isValidMembershipIndex(incoming(), groupId) &&
         incoming().joinedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(userId));
+        (
+          exists(/databases/$(database)/documents/groups/$(groupId)/members/$(userId)) ||
+          existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(userId))
+        );
       allow update: if isVerifiedUser() &&
         request.auth.uid == userId &&
         isValidId(userId) &&
         isValidId(groupId) &&
         isValidMembershipIndex(incoming(), groupId) &&
         incoming().groupId == existing().groupId &&
-        incoming().joinedAt == existing().joinedAt &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['groupName']);
+        (
+          exists(/databases/$(database)/documents/groups/$(groupId)/members/$(userId)) ||
+          existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(userId))
+        ) &&
+        (
+          (
+            incoming().joinedAt == existing().joinedAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['groupName'])
+          ) ||
+          (
+            incoming().joinedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['groupName', 'joinedAt'])
+          )
+        );
       allow delete: if isVerifiedUser() && request.auth.uid == userId && isValidId(userId) && isValidId(groupId);
     }
 

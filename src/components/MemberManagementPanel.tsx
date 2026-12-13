@@ -3,6 +3,7 @@ import {
   ArrowRightLeft,
   Check,
   Copy,
+  Download,
   Mail,
   Maximize2,
   PauseCircle,
@@ -25,7 +26,7 @@ import {
   formatAppError,
   formatTimestampJa,
 } from '../utils/attendanceLogic';
-import { QrCodeDisplay } from './QrCodeCanvas';
+import { generateQrPngDataUrl, QrCodeDisplay } from './QrCodeCanvas';
 
 export function MemberManagementPanel() {
   const {
@@ -122,6 +123,22 @@ export function MemberManagementPanel() {
       window.setTimeout(() => setCopiedKey(null), 2000);
     } catch {
       // Ignore clipboard failure
+    }
+  };
+
+  const handleDownloadJoinQrPng = async () => {
+    if (!joinUrl) return;
+    try {
+      const dataUrl = await generateQrPngDataUrl(joinUrl, 640);
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      const safeName = (activeGroup.name || 'oneattend').replace(/[\\/:*?"<>|]/g, '_');
+      a.download = `${safeName}_invite_qr.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      setJoinQrError('QR画像の書き出しに失敗しました。');
     }
   };
 
@@ -427,7 +444,7 @@ export function MemberManagementPanel() {
                   <button
                     type="button"
                     onClick={() => handleCopy(joinUrl, 'join-url')}
-                    className="oa-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs whitespace-nowrap"
+                    className="oa-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs whitespace-nowrap shrink-0"
                   >
                     {copiedKey === 'join-url' ? (
                       <>
@@ -440,6 +457,15 @@ export function MemberManagementPanel() {
                         招待URLをコピー
                       </>
                     )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadJoinQrPng()}
+                    className="oa-btn-secondary inline-flex items-center gap-1.5 px-3.5 py-2 text-xs whitespace-nowrap shrink-0"
+                  >
+                    <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                    QR画像を保存
                   </button>
                 </>
               )}

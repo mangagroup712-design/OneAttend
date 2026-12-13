@@ -30,6 +30,7 @@ import {
   closeSessionInFirestore,
   createGroupInFirestore,
   createOrRotateGroupJoinTokenInFirestore,
+  ensureMembershipIndexInFirestore,
   fetchInviteByIdInFirestore,
   inviteMemberInFirestore,
   joinGroupWithTokenInFirestore,
@@ -45,12 +46,14 @@ import {
   subscribeGroupJoinTokenAsOwner,
   subscribeGroupMembersAsOwner,
   subscribeGroupSessionsAsOwner,
+  subscribeMyAllInvites,
   subscribeMyMemberProfile,
-  subscribeMyPendingInvites,
+  subscribeOwnedGroups,
   subscribeUserMemberships,
   transferOwnershipInFirestore,
   updateGroupJoinTokenInFirestore,
   upsertAttendanceByOwnerInFirestore,
+  verifyMemberExistsOnServer,
 } from '../services/firestoreService';
 
 export interface StartSessionInput {
@@ -71,6 +74,7 @@ interface ClubContextValue {
   user: UserProfile | null;
   memberships: UserMembershipIndex[];
   groups: ClubGroup[];
+  groupsLoading: boolean;
   activeSessionByGroup: Record<string, boolean>;
   anyActiveDemoSession: AttendanceSession | null;
   activeGroupId: string | null;
@@ -168,7 +172,11 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
 
   // Firestore synced state
   const [fbMemberships, setFbMemberships] = useState<UserMembershipIndex[]>([]);
+  const [fbMembershipsLoaded, setFbMembershipsLoaded] = useState<boolean>(false);
+  const [fbOwnedGroups, setFbOwnedGroups] = useState<ClubGroup[]>([]);
+  const [fbOwnedGroupsLoaded, setFbOwnedGroupsLoaded] = useState<boolean>(false);
   const [fbGroupsMap, setFbGroupsMap] = useState<Record<string, ClubGroup>>({});
+  const [fbResolvedGroupIds, setFbResolvedGroupIds] = useState<Record<string, boolean>>({});
   const [fbActiveSessionByGroup, setFbActiveSessionByGroup] = useState<Record<string, boolean>>({});
   const [fbActiveGroupId, setFbActiveGroupId] = useState<string | null>(null);
   const [fbActiveGroup, setFbActiveGroup] = useState<ClubGroup | null>(null);
@@ -178,7 +186,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
   const [fbRecords, setFbRecords] = useState<AttendanceRecord[]>([]);
   const [fbGroupInvites, setFbGroupInvites] = useState<GroupInvite[]>([]);
   const [fbGroupJoinToken, setFbGroupJoinToken] = useState<GroupJoinToken | null>(null);
-  const [fbMyPendingInvites, setFbMyPendingInvites] = useState<GroupInvite[]>([]);
+  const [fbAllInvites, setFbAllInvites] = useState<GroupInvite[]>([]);
 
   const [demoActiveGroupId, setDemoActiveGroupId] = useState<string | null>(
     () => createInitialDemoState().groups[0]?.groupId ?? null,
@@ -218,92 +226,206 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     return unsub;
   }, []);
 
-  // Subscribe to user's memberships and pending email invites in Firebase mode
+  const fbUid = firebaseUser?.uid ?? null;
+  const fbEmail = firebaseUser?.email ?? null;
+
+  // Subscribe to user's memberships, owned groups, and email invites in Firebase mode
   useEffect(() => {
-    if (isDemoMode || !authReady || !firebaseUser) {
+    if (isDemoMode || !authReady || !fbUid || !fbEmail) {
       setFbMemberships([]);
-      setFbMyPendingInvites([]);
+      setFbMembershipsLoaded(false);
+      setFbOwnedGroups([]);
+      setFbOwnedGroupsLoaded(false);
+      setFbGroupsMap({});
+      setFbResolvedGroupIds({});
+      setFbActiveSessionByGroup({});
+      setFbActiveGroupId(null);
+      setFbAllInvites([]);
       return;
     }
-    const unsubMemberships = subscribeUserMemberships(firebaseUser.uid, (list) => {
+
+    setFbMembershipsLoaded(false);
+    setFbOwnedGroupsLoaded(false);
+
+    const unsubMemberships = subscribeUserMemberships(fbUid, (list) => {
       setFbMemberships(list);
+      setFbMembershipsLoaded(true);
       setFbActiveGroupId((prev) => {
         if (prev && list.some((m) => m.groupId === prev)) return prev;
-        return list[0]?.groupId ?? null;
+        return list[0]?.groupId ?? prev ?? null;
       });
     });
-    const unsubInvites = subscribeMyPendingInvites(firebaseUser.email, setFbMyPendingInvites);
+
+    const unsubOwnedGroups = subscribeOwnedGroups(fbUid, (owned) => {
+      setFbOwnedGroups(owned);
+      setFbOwnedGroupsLoaded(true);
+      setFbGroupsMap((prev) => {
+        const next = { ...prev };
+        for (const g of owned) {
+          next[g.groupId] = g;
+        }
+        return next;
+      });
+      if (owned.length > 0) {
+        setFbActiveGroupId((prev) => prev ?? owned[0].groupId);
+      }
+    });
+
+    const unsubInvites = subscribeMyAllInvites(fbEmail, setFbAllInvites);
     return () => {
       unsubMemberships();
+      unsubOwnedGroups();
       unsubInvites();
     };
-  }, [isDemoMode, authReady, firebaseUser]);
+  }, [isDemoMode, authReady, fbUid, fbEmail]);
 
-  // Subscribe to all joined groups metadata for Home class tiles
+  // Self-heal missing membership index records for owned groups & accepted email invites
   useEffect(() => {
-    if (isDemoMode || !authReady || !firebaseUser || fbMemberships.length === 0) {
-      setFbGroupsMap({});
-      setFbActiveSessionByGroup({});
+    if (isDemoMode || !authReady || !fbUid || !fbMembershipsLoaded || !fbOwnedGroupsLoaded) return;
+    const knownIds = new Set(fbMemberships.map((m) => m.groupId));
+
+    for (const og of fbOwnedGroups) {
+      if (!knownIds.has(og.groupId)) {
+        void ensureMembershipIndexInFirestore(fbUid, og.groupId, og.name);
+      }
+    }
+
+    for (const inv of fbAllInvites) {
+      if (inv.status === 'accepted' && !knownIds.has(inv.groupId)) {
+        void (async () => {
+          const exists = await verifyMemberExistsOnServer(inv.groupId, fbUid);
+          if (exists === true) {
+            await ensureMembershipIndexInFirestore(fbUid, inv.groupId, inv.groupName);
+          }
+        })();
+      }
+    }
+  }, [
+    isDemoMode,
+    authReady,
+    fbUid,
+    fbMembershipsLoaded,
+    fbOwnedGroupsLoaded,
+    fbMemberships,
+    fbOwnedGroups,
+    fbAllInvites,
+  ]);
+
+  const fbMembershipIdsKey = useMemo(
+    () =>
+      fbMemberships
+        .map((m) => m.groupId)
+        .filter(Boolean)
+        .sort()
+        .join(','),
+    [fbMemberships],
+  );
+
+  // Subscribe to all joined groups metadata for Home class tiles with non-destructive verification
+  useEffect(() => {
+    if (isDemoMode || !authReady || !fbUid || !fbMembershipIdsKey) {
       return;
     }
-    const unsubs: (() => void)[] = [];
-    for (const m of fbMemberships) {
-      unsubs.push(
-        subscribeGroup(
-          m.groupId,
-          (g) => {
-            setFbGroupsMap((prev) => {
-              if (!g) {
+    let disposed = false;
+    const ids = fbMembershipIdsKey.split(',').filter(Boolean);
+    const activeUnsubs = new Map<string, () => void>();
+    const retryTimers: number[] = [];
+
+    const attachGroupListener = (groupId: string, attempt = 0) => {
+      if (disposed) return;
+      const prevUnsub = activeUnsubs.get(groupId);
+      if (prevUnsub) prevUnsub();
+
+      const unsub = subscribeGroup(
+        groupId,
+        (g) => {
+          if (disposed) return;
+          setFbResolvedGroupIds((prev) => ({ ...prev, [groupId]: true }));
+          setFbGroupsMap((prev) => {
+            if (!g) {
+              const copy = { ...prev };
+              delete copy[groupId];
+              return copy;
+            }
+            return { ...prev, [groupId]: g };
+          });
+        },
+        () => {
+          if (disposed) return;
+          // NEVER delete membership index blindly — confirm on server first
+          void (async () => {
+            const exists = await verifyMemberExistsOnServer(groupId, fbUid);
+            if (disposed) return;
+            if (exists === false) {
+              setFbResolvedGroupIds((prev) => ({ ...prev, [groupId]: true }));
+              setFbGroupsMap((prev) => {
                 const copy = { ...prev };
-                delete copy[m.groupId];
+                delete copy[groupId];
                 return copy;
-              }
-              return { ...prev, [m.groupId]: g };
-            });
-          },
-          () => {
-            // Safely clean up stale membership index if member was removed by owner
-            void removeMembershipIndexInFirestore(firebaseUser.uid, m.groupId).catch(() => {});
-          },
-        ),
+              });
+              void removeMembershipIndexInFirestore(fbUid, groupId).catch(() => {});
+            } else if (exists === true && attempt < 3) {
+              const timerId = window.setTimeout(() => {
+                attachGroupListener(groupId, attempt + 1);
+              }, 1000 * (attempt + 1));
+              retryTimers.push(timerId);
+            } else {
+              setFbResolvedGroupIds((prev) => ({ ...prev, [groupId]: true }));
+            }
+          })();
+        },
       );
-    }
-    return () => {
-      for (const u of unsubs) u();
+      activeUnsubs.set(groupId, unsub);
     };
-  }, [isDemoMode, authReady, firebaseUser, fbMemberships]);
+
+    for (const gid of ids) {
+      attachGroupListener(gid, 0);
+    }
+
+    return () => {
+      disposed = true;
+      for (const timerId of retryTimers) window.clearTimeout(timerId);
+      for (const u of activeUnsubs.values()) u();
+    };
+  }, [isDemoMode, authReady, fbUid, fbMembershipIdsKey]);
+
+  const fbMyPendingInvites = useMemo(() => {
+    const now = Date.now();
+    return fbAllInvites.filter((inv) => inv.status === 'pending' && inv.expiresAtMs > now);
+  }, [fbAllInvites]);
 
   // Subscribe to active session status for all owned groups
   const fbOwnedGroupIdsKey = useMemo(() => {
-    if (!firebaseUser) return '';
-    return Object.values(fbGroupsMap)
-      .filter((g) => g.ownerId === firebaseUser.uid)
-      .map((g) => g.groupId)
-      .sort()
-      .join(',');
-  }, [fbGroupsMap, firebaseUser]);
+    if (!fbUid) return '';
+    const ownedSet = new Set<string>();
+    for (const g of fbOwnedGroups) ownedSet.add(g.groupId);
+    for (const g of Object.values(fbGroupsMap)) {
+      if (g.ownerId === fbUid) ownedSet.add(g.groupId);
+    }
+    return Array.from(ownedSet).sort().join(',');
+  }, [fbOwnedGroups, fbGroupsMap, fbUid]);
 
   useEffect(() => {
-    if (isDemoMode || !authReady || !firebaseUser || !fbOwnedGroupIdsKey) {
+    if (isDemoMode || !authReady || !fbUid || !fbOwnedGroupIdsKey) {
       setFbActiveSessionByGroup({});
       return;
     }
     const ids = fbOwnedGroupIdsKey.split(',').filter(Boolean);
     const unsubs = ids.map((gid) =>
-      subscribeActiveSessionForGroup(gid, firebaseUser.uid, (hasActive) => {
+      subscribeActiveSessionForGroup(gid, fbUid, (hasActive) => {
         setFbActiveSessionByGroup((prev) => ({ ...prev, [gid]: hasActive }));
       }),
     );
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isDemoMode, authReady, firebaseUser, fbOwnedGroupIdsKey]);
+  }, [isDemoMode, authReady, fbUid, fbOwnedGroupIdsKey]);
 
   // Subscribe to active group & member profile in Firebase mode
   useEffect(() => {
-    if (isDemoMode || !authReady || !firebaseUser || !fbActiveGroupId) {
-      setFbActiveGroup(null);
-      setFbMyMember(null);
+    setFbActiveGroup(null);
+    setFbMyMember(null);
+    if (isDemoMode || !authReady || !fbUid || !fbActiveGroupId) {
       return;
     }
     const unsubGroup = subscribeGroup(
@@ -311,28 +433,35 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       (g) => setFbActiveGroup(g),
       () => setFbActiveGroup(null),
     );
-    const unsubMyMember = subscribeMyMemberProfile(fbActiveGroupId, firebaseUser.uid, (m) => {
+    const unsubMyMember = subscribeMyMemberProfile(fbActiveGroupId, fbUid, (m) => {
       setFbMyMember(m);
     });
     return () => {
       unsubGroup();
       unsubMyMember();
     };
-  }, [isDemoMode, authReady, firebaseUser, fbActiveGroupId]);
+  }, [isDemoMode, authReady, fbUid, fbActiveGroupId]);
 
   const resolvedFbActiveGroup = useMemo(() => {
     if (!fbActiveGroupId) return null;
     if (fbActiveGroup && fbActiveGroup.groupId === fbActiveGroupId) return fbActiveGroup;
-    return fbGroupsMap[fbActiveGroupId] ?? null;
-  }, [fbActiveGroupId, fbActiveGroup, fbGroupsMap]);
+    return (
+      fbGroupsMap[fbActiveGroupId] ??
+      fbOwnedGroups.find((g) => g.groupId === fbActiveGroupId) ??
+      null
+    );
+  }, [fbActiveGroupId, fbActiveGroup, fbGroupsMap, fbOwnedGroups]);
 
   const fbIsOwner = Boolean(
-    firebaseUser && resolvedFbActiveGroup && resolvedFbActiveGroup.ownerId === firebaseUser.uid,
+    fbUid && resolvedFbActiveGroup && resolvedFbActiveGroup.ownerId === fbUid,
   );
+
+  const fbActiveMyMember =
+    fbMyMember && fbActiveGroupId && fbMyMember.groupId === fbActiveGroupId ? fbMyMember : null;
 
   // Subscribe to group subcollections (Owner gets full lists; member gets own records)
   useEffect(() => {
-    if (isDemoMode || !authReady || !firebaseUser || !fbActiveGroupId || (!fbMyMember && !fbIsOwner)) {
+    if (isDemoMode || !authReady || !fbUid || !fbActiveGroupId || (!fbActiveMyMember && !fbIsOwner)) {
       setFbMembers([]);
       setFbSessions([]);
       setFbRecords([]);
@@ -341,15 +470,15 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const unsubs: (() => void)[] = [];
-    unsubs.push(subscribeAttendanceRecords(fbActiveGroupId, firebaseUser.uid, fbIsOwner, setFbRecords));
+    unsubs.push(subscribeAttendanceRecords(fbActiveGroupId, fbUid, fbIsOwner, setFbRecords));
 
     if (fbIsOwner) {
-      unsubs.push(subscribeGroupMembersAsOwner(fbActiveGroupId, firebaseUser.uid, setFbMembers));
-      unsubs.push(subscribeGroupSessionsAsOwner(fbActiveGroupId, firebaseUser.uid, setFbSessions));
-      unsubs.push(subscribeGroupInvitesAsOwner(fbActiveGroupId, firebaseUser.uid, setFbGroupInvites));
-      unsubs.push(subscribeGroupJoinTokenAsOwner(fbActiveGroupId, firebaseUser.uid, setFbGroupJoinToken));
-    } else if (fbMyMember) {
-      setFbMembers([fbMyMember]);
+      unsubs.push(subscribeGroupMembersAsOwner(fbActiveGroupId, fbUid, setFbMembers));
+      unsubs.push(subscribeGroupSessionsAsOwner(fbActiveGroupId, fbUid, setFbSessions));
+      unsubs.push(subscribeGroupInvitesAsOwner(fbActiveGroupId, fbUid, setFbGroupInvites));
+      unsubs.push(subscribeGroupJoinTokenAsOwner(fbActiveGroupId, fbUid, setFbGroupJoinToken));
+    } else if (fbActiveMyMember) {
+      setFbMembers([fbActiveMyMember]);
       setFbSessions([]);
       setFbGroupInvites([]);
       setFbGroupJoinToken(null);
@@ -358,7 +487,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isDemoMode, authReady, firebaseUser, fbActiveGroupId, fbMyMember, fbIsOwner]);
+  }, [isDemoMode, authReady, fbUid, fbActiveGroupId, fbActiveMyMember, fbIsOwner]);
 
   // Derived active persona / state
   const activeUser: UserProfile | null = useMemo(() => {
@@ -382,15 +511,48 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
 
   const groups = useMemo<ClubGroup[]>(() => {
     if (!isDemoMode) {
-      return fbMemberships
-        .map((m) => fbGroupsMap[m.groupId])
-        .filter((g): g is ClubGroup => Boolean(g));
+      const result: ClubGroup[] = [];
+      const seen = new Set<string>();
+      for (const m of fbMemberships) {
+        const g = fbGroupsMap[m.groupId] ?? fbOwnedGroups.find((og) => og.groupId === m.groupId);
+        if (g && !seen.has(g.groupId)) {
+          seen.add(g.groupId);
+          result.push(g);
+        }
+      }
+      for (const og of fbOwnedGroups) {
+        if (!seen.has(og.groupId)) {
+          seen.add(og.groupId);
+          result.push(og);
+        }
+      }
+      return result;
     }
     if (!activeUser) return [];
     return demoState.groups.filter((g) =>
       (demoState.membersByGroup[g.groupId] ?? []).some((m) => m.uid === activeUser.uid),
     );
-  }, [isDemoMode, fbMemberships, fbGroupsMap, demoState, activeUser]);
+  }, [isDemoMode, fbMemberships, fbGroupsMap, fbOwnedGroups, demoState, activeUser]);
+
+  const groupsLoading = useMemo(() => {
+    if (isDemoMode || !fbUid) return false;
+    if (!fbMembershipsLoaded || !fbOwnedGroupsLoaded) return true;
+    return fbMemberships.some(
+      (m) =>
+        !fbGroupsMap[m.groupId] &&
+        !fbOwnedGroups.some((og) => og.groupId === m.groupId) &&
+        !fbResolvedGroupIds[m.groupId],
+    );
+  }, [
+    isDemoMode,
+    fbUid,
+    fbMembershipsLoaded,
+    fbOwnedGroupsLoaded,
+    fbMemberships,
+    fbGroupsMap,
+    fbOwnedGroups,
+    fbResolvedGroupIds,
+  ]);
 
   const activeSessionByGroup = useMemo<Record<string, boolean>>(() => {
     if (!isDemoMode) return fbActiveSessionByGroup;
@@ -723,6 +885,24 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     [activeUser, isOwner, sendInviteEmailViaApi],
   );
 
+  const applyJoinedGroupOptimistically = useCallback(
+    (group: ClubGroup | null, groupId: string, groupName: string) => {
+      if (group) {
+        setFbGroupsMap((prev) => ({ ...prev, [group.groupId]: group }));
+        setFbResolvedGroupIds((prev) => ({ ...prev, [group.groupId]: true }));
+      }
+      setFbMemberships((prev) => {
+        if (prev.some((m) => m.groupId === groupId)) return prev;
+        return [
+          { groupId, groupName: group?.name || groupName, joinedAtMs: Date.now() },
+          ...prev,
+        ];
+      });
+      setFbActiveGroupId(groupId);
+    },
+    [],
+  );
+
   const acceptInvite = useCallback(
     async (invite: GroupInvite, code: string): Promise<void> => {
       if (!activeUser) throw new Error('ログインが必要です。');
@@ -732,8 +912,8 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         throw new Error('招待先のメールアドレスとログイン中のアカウントが一致しません。');
       }
       if (!isDemoMode) {
-        await acceptInviteInFirestore(activeUser, invite, cleanCode);
-        setFbActiveGroupId(invite.groupId);
+        const res = await acceptInviteInFirestore(activeUser, invite, cleanCode);
+        applyJoinedGroupOptimistically(res.group, invite.groupId, invite.groupName);
         return;
       }
       if (invite.inviteCode && cleanCode !== invite.inviteCode.toUpperCase()) {
@@ -775,7 +955,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       });
       setDemoActiveGroupId(invite.groupId);
     },
-    [activeUser, isDemoMode],
+    [activeUser, isDemoMode, applyJoinedGroupOptimistically],
   );
 
   const acceptInviteByIdAndCode = useCallback(
@@ -877,8 +1057,12 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       const clean = joinToken.trim().toUpperCase();
       if (!isDemoMode) {
         const res = await joinGroupWithTokenInFirestore(activeUser, clean);
-        setFbActiveGroupId(res.groupId);
-        return res;
+        applyJoinedGroupOptimistically(res.group, res.groupId, res.groupName);
+        return {
+          groupId: res.groupId,
+          groupName: res.groupName,
+          alreadyMember: res.alreadyMember,
+        };
       }
 
       const tokenDoc = Object.values(demoState.joinTokensByGroup).find(
@@ -934,7 +1118,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       setDemoActiveGroupId(tokenDoc.groupId);
       return { groupId: tokenDoc.groupId, groupName: tokenDoc.groupName };
     },
-    [activeUser, isDemoMode, demoState],
+    [activeUser, isDemoMode, demoState, applyJoinedGroupOptimistically],
   );
 
   const revokeInvite = useCallback(
@@ -1352,17 +1536,6 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     [activeGroup, isOwner, activeUser, isDemoMode],
   );
 
-  // Clean up stale membership index if member was removed from group in Firebase mode
-  useEffect(() => {
-    if (isDemoMode || !firebaseUser || !fbActiveGroupId) return;
-    if (fbMemberships.some((m) => m.groupId === fbActiveGroupId) && fbActiveGroup === null && fbMyMember === null) {
-      // Wait briefly before assuming deleted; only user-initiated cleanup button or explicit check
-    }
-  }, [isDemoMode, firebaseUser, fbActiveGroupId, fbMemberships, fbActiveGroup, fbMyMember]);
-
-  // Keep helper available if needed
-  void removeMembershipIndexInFirestore;
-
   const value: ClubContextValue = {
     authReady,
     isDemoMode,
@@ -1371,6 +1544,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     user: activeUser,
     memberships: isDemoMode ? demoMemberships : fbMemberships,
     groups,
+    groupsLoading,
     activeSessionByGroup,
     anyActiveDemoSession,
     activeGroupId,

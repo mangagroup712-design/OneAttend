@@ -244,6 +244,24 @@ test('parseAnyQrPayload handles attendance, group join QR, and individual invite
       inviteCode: 'BRASS6',
     },
   );
+  assert.deepEqual(
+    parseAnyQrPayload('招待リンクはこちら https://1attend.max7.work/?joinToken=JOIN9X4K2M8P7Q3R です。'),
+    {
+      kind: 'group_join',
+      joinToken: 'JOIN9X4K2M8P7Q3R',
+    },
+  );
+  assert.deepEqual(parseAnyQrPayload('JOIN-9X4K-2M8P-7Q3R'), {
+    kind: 'group_join',
+    joinToken: 'JOIN9X4K2M8P7Q3R',
+  });
+  assert.deepEqual(
+    parseAnyQrPayload('https://1attend.max7.work/#/?joinToken=JOIN9X4K2M8P7Q3R'),
+    {
+      kind: 'group_join',
+      joinToken: 'JOIN9X4K2M8P7Q3R',
+    },
+  );
   assert.equal(parseAnyQrPayload('invalid'), null);
 });
 

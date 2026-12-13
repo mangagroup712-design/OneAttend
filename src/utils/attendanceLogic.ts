@@ -362,36 +362,60 @@ export function normalizeAllowedDomain(input: string): string {
 }
 
 export function parseAnyQrPayload(rawInput: string): ParsedQrAction | null {
-  const trimmed = rawInput.trim();
+  const trimmed = rawInput.replace(/[\u3000\s]+/g, ' ').trim();
   if (!trimmed) return null;
 
-  // 1. Bare join token (12-32 uppercase alphanumeric characters)
-  if (/^[A-Z0-9]{12,32}$/.test(trimmed.toUpperCase()) && !trimmed.includes(':')) {
-    return { kind: 'group_join', joinToken: trimmed.toUpperCase() };
+  // 1. Bare join token (12-32 uppercase alphanumeric characters, ignoring spaces/hyphens)
+  const compactToken = trimmed.replace(/[\s\-_]+/g, '').toUpperCase();
+  if (/^[A-Z0-9]{12,32}$/.test(compactToken) && !trimmed.includes(':') && !trimmed.includes('/')) {
+    return { kind: 'group_join', joinToken: compactToken };
   }
 
-  // 2. URL or clubqr:// URI
-  if (trimmed.startsWith('clubqr://') || trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-    try {
-      const normalized = trimmed.replace(/^clubqr:\/\//, 'https://clubqr.local/');
-      const url = new URL(normalized);
+  // 2. Extract URL / clubqr:// URI even if pasted inside surrounding text
+  const urlMatch = trimmed.match(/(?:clubqr:\/\/|https?:\/\/)[^\s]+/i);
+  const urlCandidate = urlMatch ? urlMatch[0].replace(/[.,;)\]}>」』】]+$/, '') : trimmed;
 
-      const jt = (url.searchParams.get('joinToken') ?? url.searchParams.get('jt') ?? '').trim().toUpperCase();
+  if (/^(clubqr:\/\/|https?:\/\/)/i.test(urlCandidate)) {
+    try {
+      const normalized = urlCandidate.replace(/^clubqr:\/\//i, 'https://clubqr.local/');
+      const url = new URL(normalized);
+      const searchParams = url.searchParams;
+      // Also support query params placed after # (e.g., https://.../#/?joinToken=...)
+      if (url.hash && url.hash.includes('?')) {
+        const hashQuery = url.hash.slice(url.hash.indexOf('?') + 1);
+        const hashParams = new URLSearchParams(hashQuery);
+        hashParams.forEach((v, k) => {
+          if (!searchParams.has(k)) searchParams.set(k, v);
+        });
+      }
+
+      const jt = (searchParams.get('joinToken') ?? searchParams.get('jt') ?? '')
+        .replace(/[\s\-_]+/g, '')
+        .toUpperCase();
       if (/^[A-Z0-9]{12,32}$/.test(jt)) {
         return { kind: 'group_join', joinToken: jt };
       }
 
-      const inviteId = (url.searchParams.get('invite') ?? url.searchParams.get('i') ?? '').trim();
-      const inviteCode = (url.searchParams.get('code') ?? url.searchParams.get('c') ?? '').trim().toUpperCase();
+      const inviteId = (searchParams.get('invite') ?? searchParams.get('i') ?? '').trim();
+      const inviteCode = (searchParams.get('code') ?? searchParams.get('c') ?? '')
+        .replace(/[\s-]+/g, '')
+        .toUpperCase();
       if (isValidId(inviteId) && /^[A-Z0-9]{6,16}$/.test(inviteCode)) {
         return { kind: 'invite_accept', inviteId, inviteCode };
+      }
+
+      const g = (searchParams.get('g') ?? '').trim();
+      const s = (searchParams.get('s') ?? '').trim();
+      const t = (searchParams.get('t') ?? '').trim().toUpperCase();
+      if (isValidId(g) && isValidId(s) && /^[A-Z0-9]{6,32}$/.test(t)) {
+        return { kind: 'attendance', groupId: g, sessionId: s, token: t };
       }
     } catch {
       return null;
     }
   }
 
-  // 3. Standard attendance QR payload fallback
+  // 3. Standard attendance QR payload fallback (colon-separated or direct)
   const attendance = parseQrPayload(trimmed);
   if (attendance) {
     return {

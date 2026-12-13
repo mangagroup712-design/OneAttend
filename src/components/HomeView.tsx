@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import jsQR from 'jsqr';
 import {
   ArrowRight,
   BarChart3,
@@ -7,6 +6,8 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
+  ImageUp,
   KeyRound,
   Loader2,
   Mail,
@@ -27,6 +28,13 @@ import {
   formatTimestampJa,
   parseAnyQrPayload,
 } from '../utils/attendanceLogic';
+import {
+  createQrBarcodeDetector,
+  decodeQrFromImageFile,
+  decodeQrFromVideoFrame,
+  formatCameraErrorMessage,
+  openCameraStream,
+} from '../utils/qrScanner';
 import { StatusIndicator } from './StatusBadge';
 
 interface HomeViewProps {
@@ -41,6 +49,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
     isDemoMode,
     user,
     groups,
+    groupsLoading,
     activeSessionByGroup,
     anyActiveDemoSession,
     records,
@@ -62,12 +71,17 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   // Camera & QR scanner state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const rafRef = useRef<number | null>(null);
+  const scanTimerRef = useRef<number | null>(null);
   const processingScanRef = useRef(false);
+  const lastIgnoredQrRef = useRef<{ value: string; at: number } | null>(null);
   const autoDeepLinkKeyRef = useRef<string | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraOpening, setCameraOpening] = useState(false);
+  const [decodingImage, setDecodingImage] = useState(false);
+  const [scanHint, setScanHint] = useState<string | null>(null);
   const [showManualPanel, setShowManualPanel] = useState(false);
   const [manualInput, setManualInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
@@ -107,14 +121,19 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   const [inviteError, setInviteError] = useState<string | null>(null);
 
   const stopCamera = useCallback(() => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
     }
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setScanHint(null);
+    setCameraOpening(false);
     setCameraActive(false);
   }, []);
 
@@ -125,8 +144,10 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   useEffect(() => {
     stopCamera();
     processingScanRef.current = false;
+    lastIgnoredQrRef.current = null;
     autoDeepLinkKeyRef.current = null;
     setScanError(null);
+    setScanHint(null);
     setScanSuccess(null);
     setJoinedClassBanner(null);
     setJoinedHighlightGroupId(null);
@@ -308,74 +329,110 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
 
   const startCamera = async () => {
     setScanError(null);
+    setScanHint(null);
     setScanSuccess(null);
     setJoinedClassBanner(null);
     processingScanRef.current = false;
+    lastIgnoredQrRef.current = null;
+    setCameraOpening(true);
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setScanError('このブラウザではカメラを起動できません。手入力パネルをご利用ください。');
-      setShowManualPanel(true);
-      return;
-    }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 1280 },
-        },
-      });
+      const stream = await openCameraStream();
       streamRef.current = stream;
       setCameraActive(true);
+      setCameraOpening(false);
 
-      const scanFrame = () => {
+      const detector = createQrBarcodeDetector();
+
+      const scheduleNext = () => {
+        if (!streamRef.current) return;
+        scanTimerRef.current = window.setTimeout(() => {
+          void scanOnce();
+        }, 110);
+      };
+
+      const scanOnce = async () => {
         if (!streamRef.current) return;
         const video = videoRef.current;
         const canvas = canvasRef.current;
-        if (
-          video &&
-          canvas &&
-          video.readyState === video.HAVE_ENOUGH_DATA &&
-          !processingScanRef.current
-        ) {
-          const vw = video.videoWidth;
-          const vh = video.videoHeight;
-          if (vw > 0 && vh > 0) {
-            const maxDim = 640;
-            const scale = Math.min(1, maxDim / Math.max(vw, vh));
-            const targetW = Math.max(1, Math.round(vw * scale));
-            const targetH = Math.max(1, Math.round(vh * scale));
-            if (canvas.width !== targetW || canvas.height !== targetH) {
-              canvas.width = targetW;
-              canvas.height = targetH;
+        if (video && canvas && !processingScanRef.current && video.readyState >= 2) {
+          const decoded = await decodeQrFromVideoFrame(video, canvas, detector);
+          if (!streamRef.current) return;
+          if (decoded) {
+            const parsed = parseAnyQrPayload(decoded);
+            if (parsed) {
+              setScanHint(null);
+              await submitParsedQr(decoded, 'qr');
+              return;
             }
-            const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            if (ctx) {
-              ctx.drawImage(video, 0, 0, targetW, targetH);
-              const imgData = ctx.getImageData(0, 0, targetW, targetH);
-              const code = jsQR(imgData.data, imgData.width, imgData.height, {
-                inversionAttempts: 'attemptBoth',
-              });
-              if (code && code.data) {
-                void submitParsedQr(code.data, 'qr');
-                return;
-              }
+            // Non-OneAttend QR detected: notify gently without killing camera
+            const now = Date.now();
+            const last = lastIgnoredQrRef.current;
+            if (!last || last.value !== decoded || now - last.at > 2000) {
+              lastIgnoredQrRef.current = { value: decoded, at: now };
+              setScanHint('OneAttend以外のQRが映っています。招待QRまたは出席QRをかざしてください。');
             }
           }
         }
-        rafRef.current = requestAnimationFrame(scanFrame);
+        scheduleNext();
       };
 
       requestAnimationFrame(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          void videoRef.current.play();
+        const video = videoRef.current;
+        if (video) {
+          video.srcObject = stream;
+          void video.play().catch(() => {});
         }
-        rafRef.current = requestAnimationFrame(scanFrame);
+        scheduleNext();
       });
-    } catch {
-      setScanError('カメラが許可されませんでした。ブラウザ設定をご確認いただくか、手入力をご利用ください。');
+    } catch (err) {
+      setCameraOpening(false);
+      setScanError(formatCameraErrorMessage(err));
       setShowManualPanel(true);
+    }
+  };
+
+  const handleImageFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    stopCamera();
+    setScanError(null);
+    setScanHint(null);
+    setScanSuccess(null);
+    setJoinedClassBanner(null);
+    setDecodingImage(true);
+    try {
+      const decoded = await decodeQrFromImageFile(file);
+      if (!decoded) {
+        setScanError('画像からQRコードを検出できませんでした。QR全体が写った鮮明な画像をお試しください。');
+        return;
+      }
+      await submitParsedQr(decoded, 'qr');
+    } catch (err) {
+      setScanError(formatAppError(err, 'QR画像の読み取りに失敗しました。'));
+    } finally {
+      setDecodingImage(false);
+    }
+  };
+
+  const handlePasteAndRun = async () => {
+    setScanError(null);
+    if (!navigator.clipboard?.readText) {
+      setScanError('クリップボード読み取りに対応していません。入力欄へ直接貼り付けてください。');
+      return;
+    }
+    try {
+      const text = (await navigator.clipboard.readText()).trim();
+      if (!text) {
+        setScanError('クリップボードにテキストが見つかりませんでした。');
+        return;
+      }
+      setManualInput(text);
+      await submitParsedQr(text, 'manual_code');
+    } catch {
+      setScanError('クリップボードへのアクセスが許可されませんでした。入力欄へ貼り付けて実行してください。');
     }
   };
 
@@ -569,12 +626,14 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             aria-label="招待通知"
             className="oa-surface p-4 sm:p-5 space-y-3"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold text-[color:var(--ink)]">
-                <Mail className="w-4 h-4 text-[color:var(--warn)]" aria-hidden="true" />
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+              <div className="flex items-center gap-2 text-sm font-bold text-[color:var(--ink)] whitespace-nowrap">
+                <Mail className="w-4 h-4 text-[color:var(--warn)] shrink-0" aria-hidden="true" />
                 <span>新しいクラスへの招待（{myPendingInvites.length}件）</span>
               </div>
-              <span className="text-xs text-[color:var(--moss)]">認証コードを入力して参加</span>
+              <span className="text-xs text-[color:var(--moss)] whitespace-nowrap">
+                認証コードを入力して参加
+              </span>
             </div>
 
             {inviteError && (
@@ -596,10 +655,10 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                       {inv.label ? ` · ${inv.label}` : ''}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <div className="relative w-36">
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    <div className="relative flex-1 min-w-[140px] sm:flex-none sm:w-36">
                       <KeyRound
-                        className="w-3.5 h-3.5 text-[color:var(--moss)] opacity-60 absolute left-2.5 top-1/2 -translate-y-1/2"
+                        className="w-3.5 h-3.5 text-[color:var(--moss)] opacity-75 absolute left-2.5 top-1/2 -translate-y-1/2"
                         aria-hidden="true"
                       />
                       <input
@@ -614,14 +673,14 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                         }
                         placeholder="コード入力"
                         maxLength={16}
-                        className="w-full pl-8 pr-2.5 py-1.5 text-xs font-mono uppercase"
+                        className="w-full pl-8 pr-2.5 py-1.5 text-xs font-mono uppercase placeholder:text-[color:color-mix(in_srgb,var(--ink)_48%,transparent)]"
                       />
                     </div>
                     <button
                       type="button"
                       onClick={() => handleAcceptInvite(inv)}
                       disabled={acceptingInviteId === inv.inviteId}
-                      className="oa-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap"
+                      className="oa-btn-primary inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs whitespace-nowrap shrink-0"
                     >
                       <span>{acceptingInviteId === inv.inviteId ? '認証中...' : '認証して参加'}</span>
                       <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -725,6 +784,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             {cameraActive ? (
               <video
                 ref={videoRef}
+                autoPlay
                 playsInline
                 muted
                 className="w-full h-full object-cover"
@@ -733,7 +793,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
               <div className="flex flex-col items-center justify-center p-5 space-y-2.5 text-[color:var(--foam)]">
                 <Camera className="w-9 h-9 text-[color:var(--lime)] opacity-85" aria-hidden="true" />
                 <span className="text-xs opacity-75 leading-relaxed">
-                  カメラプレビュー（1:1）
+                  {cameraOpening ? 'カメラを起動しています...' : 'カメラプレビュー（1:1）'}
                 </span>
               </div>
             )}
@@ -749,27 +809,29 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
               />
             )}
 
-            {/* Live Bottom Hint Pill inside Camera Frame */}
+            {/* Live Bottom Hint inside Camera Frame */}
             {cameraActive && !submittingScan && (
               <div className="pointer-events-none absolute bottom-3 inset-x-3 flex justify-center">
-                <span className="px-2.5 py-1 rounded-md bg-[#0d1b1b]/75 text-[11px] font-medium text-[color:var(--foam)] backdrop-blur-xs">
-                  QRコードを枠内に合わせてください
+                <span className="px-2.5 py-1 rounded-md bg-[#0d1b1b]/80 text-[11px] font-medium text-[color:var(--foam)] backdrop-blur-xs text-center leading-snug">
+                  {scanHint || 'QRコードを枠内に合わせてください'}
                 </span>
               </div>
             )}
 
-            {/* Processing Overlay while Joining or Checking In */}
+            {/* Processing Overlay while Joining, Decoding Image, or Checking In */}
             <AnimatePresence>
-              {submittingScan && (
+              {(submittingScan || decodingImage) && (
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.14 }}
-                  className="absolute inset-0 bg-[#0d1b1b]/78 backdrop-blur-xs flex flex-col items-center justify-center p-4 gap-2.5 text-[color:var(--foam)]"
+                  className="absolute inset-0 bg-[#0d1b1b]/80 backdrop-blur-xs flex flex-col items-center justify-center p-4 gap-2.5 text-[color:var(--foam)]"
                 >
                   <Loader2 className="w-7 h-7 text-[color:var(--lime)] animate-spin" aria-hidden="true" />
-                  <span className="text-xs font-semibold">{scanStatusLabel}</span>
+                  <span className="text-xs font-semibold">
+                    {decodingImage ? '画像からQRを解析中...' : scanStatusLabel}
+                  </span>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -787,27 +849,47 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             <canvas ref={canvasRef} className="hidden" />
           </div>
 
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            onChange={(e) => void handleImageFileSelected(e)}
+            className="sr-only"
+            aria-label="QRコード画像ファイルを選択"
+          />
+
           {/* Primary Read Action Button(s) */}
           <div className="w-full flex flex-wrap items-center justify-center gap-2.5">
             {!cameraActive ? (
               <button
                 type="button"
+                disabled={cameraOpening || decodingImage}
                 onClick={startCamera}
-                className="oa-btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
+                className="oa-btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
               >
                 <Camera className="w-4 h-4" aria-hidden="true" />
-                {scanError ? 'もう一度読み取る' : 'QRを読み取る'}
+                {cameraOpening ? '起動中...' : scanError ? 'もう一度読み取る' : 'QRを読み取る'}
               </button>
             ) : (
               <button
                 type="button"
                 onClick={stopCamera}
-                className="oa-btn-danger inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
+                className="oa-btn-danger inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
               >
                 <StopCircle className="w-4 h-4" aria-hidden="true" />
                 カメラを停止
               </button>
             )}
+
+            <button
+              type="button"
+              disabled={decodingImage || submittingScan}
+              onClick={() => fileInputRef.current?.click()}
+              className="oa-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm whitespace-nowrap shrink-0"
+            >
+              <ImageUp className="w-4 h-4 text-[color:var(--leaf)]" aria-hidden="true" />
+              画像からQRを読む
+            </button>
 
             {isDemoMode && anyActiveDemoSession && (
               <button
@@ -823,7 +905,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                     'qr',
                   )
                 }
-                className="oa-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm whitespace-nowrap"
+                className="oa-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm whitespace-nowrap shrink-0"
               >
                 <QrCode className="w-4 h-4 text-[color:var(--leaf)]" aria-hidden="true" />
                 表示中のQRをスキャン（デモ）
@@ -839,7 +921,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
               onClick={() => setShowManualPanel((v) => !v)}
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[color:var(--leaf)] underline-offset-4 hover:underline transition-colors"
             >
-              <span>手動コード入力・招待QRトークン・連絡メモ</span>
+              <span>URL・コード手入力 / 連絡メモ</span>
               {showManualPanel ? (
                 <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
               ) : (
@@ -873,17 +955,27 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                   </div>
                   <div>
                     <label htmlFor="home-manual-qr" className="block text-xs font-medium text-[color:var(--moss)] mb-1">
-                      出席QR文字列・招待URL・招待トークンを手入力
+                      招待URL・招待トークン・出席QRコード文字列を入力
                     </label>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap sm:flex-nowrap gap-2">
                       <input
                         id="home-manual-qr"
                         type="text"
                         value={manualInput}
                         onChange={(e) => setManualInput(e.target.value)}
-                        placeholder="clubqr://v1?... または 招待URL / トークン"
+                        placeholder="https://1attend.max7.work/?joinToken=... または トークン"
                         className="flex-1 min-w-0 px-3 py-2 text-xs font-mono"
                       />
+                      <button
+                        type="button"
+                        disabled={submittingScan}
+                        onClick={() => void handlePasteAndRun()}
+                        className="oa-btn-secondary inline-flex items-center gap-1 px-3 py-2 text-xs whitespace-nowrap shrink-0"
+                        title="クリップボードから貼り付けて参加"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>貼付実行</span>
+                      </button>
                       <button
                         type="submit"
                         disabled={submittingScan}
@@ -1096,8 +1188,30 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
         </section>
       )}
 
-      {/* Empty State when user has zero classes */}
-      {groups.length === 0 && (
+      {/* Loading Skeleton while Firestore classes resolve */}
+      {groupsLoading && groups.length === 0 && (
+        <section aria-label="クラスを読み込み中" className="space-y-3.5">
+          <div className="flex items-center gap-2 text-sm text-[color:var(--moss)]">
+            <Loader2 className="w-4 h-4 animate-spin text-[color:var(--leaf)]" aria-hidden="true" />
+            <span>参加中のクラスを読み込んでいます...</span>
+          </div>
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {[0, 1].map((idx) => (
+              <div
+                key={idx}
+                className="oa-surface p-5 space-y-3 motion-reduce:animate-none animate-pulse"
+              >
+                <div className="h-3 w-28 rounded bg-[color:color-mix(in_srgb,var(--ink)_12%,transparent)]" />
+                <div className="h-5 w-40 rounded bg-[color:color-mix(in_srgb,var(--ink)_16%,transparent)]" />
+                <div className="h-3 w-48 rounded bg-[color:color-mix(in_srgb,var(--ink)_10%,transparent)]" />
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Empty State when user truly has zero classes */}
+      {!groupsLoading && groups.length === 0 && (
         <section className="oa-surface p-6 text-center space-y-3">
           <h2 className="text-base font-bold text-[color:var(--ink)]">参加しているクラスがありません</h2>
           <p className="text-xs text-[color:var(--moss)] max-w-md mx-auto leading-relaxed">

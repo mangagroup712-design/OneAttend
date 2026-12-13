@@ -7,6 +7,18 @@ interface QrCodeDisplayProps {
   label?: string;
 }
 
+export async function generateQrPngDataUrl(value: string, size = 512): Promise<string> {
+  return QRCode.toDataURL(value, {
+    width: size,
+    margin: 3,
+    color: {
+      dark: '#0d1b1b',
+      light: '#ffffff',
+    },
+    errorCorrectionLevel: 'M',
+  });
+}
+
 export function QrCodeDisplay({ value, size = 240, label = '出席確認用QRコード' }: QrCodeDisplayProps) {
   const [svgMarkup, setSvgMarkup] = useState<string>('');
 
@@ -15,7 +27,7 @@ export function QrCodeDisplay({ value, size = 240, label = '出席確認用QRコ
     QRCode.toString(value, {
       type: 'svg',
       width: size,
-      margin: 2,
+      margin: 3,
       color: {
         dark: '#0d1b1b',
         light: '#ffffff',

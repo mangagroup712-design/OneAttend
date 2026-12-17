@@ -13,7 +13,6 @@ import {
   SessionAttendanceTrendChart,
 } from './charts/AttendanceCharts';
 import { StatusIndicator } from './StatusBadge';
-import { TerminalDevicePanel } from './TerminalDevicePanel';
 
 export function OwnerDashboard({
   onNavigateTab,
@@ -237,9 +236,6 @@ export function OwnerDashboard({
           </div>
         )}
       </section>
-
-      {/* Terminal kiosk devices (Raspberry Pi etc.) */}
-      <TerminalDevicePanel />
     </div>
   );
 }

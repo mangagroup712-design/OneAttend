@@ -5,6 +5,7 @@ import {
   FileSpreadsheet,
   QrCode,
   Users,
+  Wrench,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useClub } from '../context/ClubContext';
@@ -12,8 +13,9 @@ import { scrollToTop } from '../utils/scroll';
 import { MemberManagementPanel } from './MemberManagementPanel';
 import { OwnerDashboard } from './OwnerDashboard';
 import { RecordsCsvPanel } from './RecordsCsvPanel';
+import { TerminalDevicePanel } from './TerminalDevicePanel';
 
-export type ManageSubTab = 'dashboard' | 'members' | 'records';
+export type ManageSubTab = 'dashboard' | 'members' | 'records' | 'devtools';
 
 interface ClassManageViewProps {
   onBackHome: () => void;
@@ -51,6 +53,7 @@ export function ClassManageView({ onBackHome, onOneTapQr }: ClassManageViewProps
     { id: 'dashboard', label: 'ダッシュボード', Icon: BarChart3 },
     { id: 'members', label: 'メンバー・招待', Icon: Users },
     { id: 'records', label: '出欠履歴・CSV', Icon: FileSpreadsheet },
+    { id: 'devtools', label: '開発者ツール', Icon: Wrench },
   ];
 
   return (
@@ -146,6 +149,7 @@ export function ClassManageView({ onBackHome, onOneTapQr }: ClassManageViewProps
         )}
         {subTab === 'members' && <MemberManagementPanel />}
         {subTab === 'records' && <RecordsCsvPanel />}
+        {subTab === 'devtools' && <TerminalDevicePanel />}
       </motion.div>
     </div>
   );

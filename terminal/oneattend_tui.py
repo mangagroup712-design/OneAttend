@@ -285,7 +285,7 @@ def text_input(win, title: str, prompt: str, initial: str = "", hint: str = "") 
     value = initial
     try:
         while True:
-            win.erase()
+            win.clear()  # clear() forces full redraw; erase() leaves wide-char tails clipped on windows-curses
             height, width = win.getmaxyx()
             addstr_center(win, max(1, height // 2 - 4), 0, width, title,
                           curses.color_pair(C_CLOCK) | curses.A_BOLD)
@@ -321,7 +321,7 @@ def text_input(win, title: str, prompt: str, initial: str = "", hint: str = "") 
 
 
 def message_screen(win, title: str, lines: list[str]) -> None:
-    win.erase()
+    win.clear()  # clear() forces full redraw; erase() leaves wide-char tails clipped on windows-curses
     height, width = win.getmaxyx()
     addstr_center(win, max(1, height // 2 - len(lines) // 2 - 2), 0, width, title,
                   curses.color_pair(C_CLOCK) | curses.A_BOLD)
@@ -342,7 +342,7 @@ def select_group(win, groups: list[dict], preselect_id: str | None) -> dict | No
             break
     win.timeout(-1)
     while True:
-        win.erase()
+        win.clear()  # clear() forces full redraw; erase() leaves wide-char tails clipped on windows-curses
         height, width = win.getmaxyx()
         addstr_center(win, 2, 0, width, "OneAttend ターミナル",
                       curses.color_pair(C_CLOCK) | curses.A_BOLD)

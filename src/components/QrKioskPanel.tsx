@@ -1,21 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
-  Copy,
   Check,
+  Clock,
+  Copy,
   MapPin,
-  Maximize2,
-  Minimize2,
   PowerOff,
   QrCode,
   RefreshCw,
   SlidersHorizontal,
+  X,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useClub } from '../context/ClubContext';
-import { encodeQrPayload, formatTimestampJa } from '../utils/attendanceLogic';
+import {
+  encodeQrPayload,
+  formatClockDateJa,
+  formatClockHHMMSS,
+  formatTimeHHMM,
+  getDefaultLateTimeInput,
+  parseLateTimeInputToMs,
+} from '../utils/attendanceLogic';
 import { QrCodeDisplay } from './QrCodeCanvas';
-import { LiveSessionRing } from './charts/AttendanceCharts';
-import { StatusIndicator } from './StatusBadge';
+
+const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
 
 interface QrKioskPanelProps {
   onBack?: () => void;
@@ -25,25 +34,31 @@ interface QrKioskPanelProps {
 export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
   const {
     activeGroup,
-    members,
     sessions,
-    records,
     startSession,
     rotateSessionToken,
     closeSession,
   } = useClub();
 
+  // Fallback new-session form state (when no active session is running)
   const [title, setTitle] = useState('放課後練習');
   const [rotationSeconds, setRotationSeconds] = useState(30);
-  const [lateAfterMinutes, setLateAfterMinutes] = useState(15);
+  const [enableLateCutoff, setEnableLateCutoff] = useState(true);
+  const [lateTimeInput, setLateTimeInput] = useState(() => getDefaultLateTimeInput(15));
   const [requireLocation, setRequireLocation] = useState(false);
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [locationRadiusMeters, setLocationRadiusMeters] = useState(150);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Active QR & live digital clock state
   const [copied, setCopied] = useState(false);
   const [secondsLeft, setSecondsLeft] = useState<number>(30);
+  const [nowDate, setNowDate] = useState<Date>(() => new Date());
+
+  // Back confirmation modal state (prompt to close session or keep running)
+  const [showBackModal, setShowBackModal] = useState(false);
+  const [closingSession, setClosingSession] = useState(false);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.status === 'active') ?? null,
@@ -56,6 +71,17 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
   const activeToken = activeSession?.activeToken ?? null;
   const activeRotationSec = activeSession?.rotationSeconds ?? 30;
 
+  // Live digital clock ticker (updates smoothly every 250ms for crisp second transitions)
+  useEffect(() => {
+    if (!activeSessionId) return;
+    setNowDate(new Date());
+    const clockTimer = window.setInterval(() => {
+      setNowDate(new Date());
+    }, 250);
+    return () => window.clearInterval(clockTimer);
+  }, [activeSessionId]);
+
+  // Dynamic security token rotation timer
   useEffect(() => {
     if (!activeSessionId) return;
     setSecondsLeft(activeRotationSec);
@@ -74,6 +100,18 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
 
     return () => window.clearInterval(tickTimer);
   }, [activeSessionId, activeToken, activeRotationSec, rotateSessionToken]);
+
+  // Close Back confirmation popup on Escape
+  useEffect(() => {
+    if (!showBackModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !closingSession) {
+        setShowBackModal(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showBackModal, closingSession]);
 
   const handleCaptureLocation = () => {
     if (!navigator.geolocation) {
@@ -100,12 +138,18 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
       setError('活動名を入力してください。');
       return;
     }
+    const lateAfterMs = enableLateCutoff ? parseLateTimeInputToMs(lateTimeInput) : 0;
+    if (enableLateCutoff && lateAfterMs === 0) {
+      setError('有効な遅刻判定時刻（HH:MM）を入力してください。');
+      return;
+    }
     setStarting(true);
     try {
       await startSession({
         title,
         rotationSeconds,
-        lateAfterMinutes,
+        lateAfterMinutes: 0,
+        lateAfterMs,
         requireLocation: requireLocation && coords !== null,
         locationLat: coords?.lat ?? 35.0,
         locationLng: coords?.lng ?? 139.0,
@@ -122,17 +166,6 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
     ? encodeQrPayload(activeSession.groupId, activeSession.sessionId, activeSession.activeToken)
     : '';
 
-  const sessionRecords = useMemo(() => {
-    if (!activeSession) return [];
-    return records
-      .filter((r) => r.sessionId === activeSession.sessionId)
-      .sort((a, b) => b.scannedAtMs - a.scannedAtMs);
-  }, [activeSession, records]);
-
-  const attendedCount = sessionRecords.filter(
-    (r) => r.status === 'present' || r.status === 'late',
-  ).length;
-
   const handleCopyPayload = async () => {
     if (!qrPayload) return;
     try {
@@ -144,207 +177,260 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
     }
   };
 
+  const handleBackButtonClick = () => {
+    if (!onBack) return;
+    if (activeSession) {
+      setShowBackModal(true);
+    } else {
+      onBack();
+    }
+  };
+
+  const handleCloseAndBack = async () => {
+    if (!activeSession) {
+      setShowBackModal(false);
+      onBack?.();
+      return;
+    }
+    setClosingSession(true);
+    setError(null);
+    try {
+      await closeSession(activeSession.sessionId);
+      setShowBackModal(false);
+      onBack?.();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '受付の終了に失敗しました。');
+      setShowBackModal(false);
+    } finally {
+      setClosingSession(false);
+    }
+  };
+
+  const handleKeepActiveAndBack = () => {
+    setShowBackModal(false);
+    onBack?.();
+  };
+
+  const nowMs = nowDate.getTime();
+  const hasLateCutoff = Boolean(activeSession && activeSession.lateAfterMs > 0);
+  const isPastLateCutoff = Boolean(
+    activeSession && activeSession.lateAfterMs > 0 && nowMs > activeSession.lateAfterMs,
+  );
+  const lateCutoffHHMM =
+    activeSession && activeSession.lateAfterMs > 0
+      ? formatTimeHHMM(activeSession.lateAfterMs)
+      : '';
+
+  const remainingText = useMemo(() => {
+    if (!activeSession || activeSession.lateAfterMs <= 0) return '';
+    const diffSec = Math.ceil((activeSession.lateAfterMs - nowMs) / 1000);
+    if (diffSec <= 0) return '';
+    if (diffSec < 60) return `遅刻判定まで あと ${diffSec} 秒`;
+    const mins = Math.floor(diffSec / 60);
+    const secs = diffSec % 60;
+    return `遅刻判定まで あと ${mins} 分 ${String(secs).padStart(2, '0')} 秒`;
+  }, [activeSession, nowMs]);
+
   return (
-    <div
-      className={
-        isFullscreen
-          ? 'fixed inset-0 z-50 bg-[color:var(--foam)] overflow-y-auto p-6 lg:p-10'
-          : 'space-y-6 max-w-6xl mx-auto'
-      }
-    >
+    <div className="flex-1 min-h-0 flex flex-col max-w-6xl w-full mx-auto">
       {activeSession ? (
-        <div className="space-y-6 max-w-6xl mx-auto">
-          <div className="oa-surface p-5 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex-1 min-h-0 flex flex-col gap-3">
+          {/* Compact Single-Row Top Bar */}
+          <div className="oa-surface px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 min-w-0">
-              {onBack && !isFullscreen && (
+              {onBack && (
                 <button
                   type="button"
-                  onClick={onBack}
+                  onClick={handleBackButtonClick}
                   aria-label="前の画面に戻る"
+                  data-testid="qr-back-button"
                   className="oa-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
                   戻る
                 </button>
               )}
-              <div className="min-w-0">
-                <div className="text-xs font-semibold text-[color:var(--leaf)] truncate">
-                  {activeGroup?.name} · QR出席受付中
-                </div>
+              <div className="min-w-0 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                 <h2
-                  className="text-xl font-medium text-[color:var(--ink)] mt-0.5 truncate"
+                  className="text-base sm:text-lg font-medium text-[color:var(--ink)] truncate"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
                   {activeSession.title}
                 </h2>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-[color:var(--moss)] mt-1 font-mono tabular-nums">
-                  <span>実施日 {activeSession.dateKey}</span>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[color:var(--moss)] font-mono tabular-nums">
+                  <span className="font-sans font-semibold text-[color:var(--leaf)] truncate max-w-[180px]">
+                    {activeGroup?.name}
+                  </span>
                   <span aria-hidden="true">·</span>
-                  <span>更新間隔 {activeSession.rotationSeconds}秒</span>
-                  {activeSession.lateAfterMs > 0 && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>遅刻判定 {formatTimestampJa(activeSession.lateAfterMs).slice(11)}以降</span>
-                    </>
-                  )}
+                  <span>{activeSession.dateKey}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {hasLateCutoff ? `遅刻 ${lateCutoffHHMM}` : '遅刻判定なし'}
+                  </span>
                 </div>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {onOpenManage && !isFullscreen && (
-                <button
-                  type="button"
-                  onClick={onOpenManage}
-                  className="oa-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-                  クラス管理
-                </button>
-              )}
-
+            {onOpenManage && (
               <button
                 type="button"
-                onClick={() => setIsFullscreen((v) => !v)}
-                className="oa-btn-secondary inline-flex items-center gap-1.5 px-3 py-2 text-xs whitespace-nowrap"
+                onClick={onOpenManage}
+                className="oa-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
               >
-                {isFullscreen ? (
-                  <>
-                    <Minimize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    通常表示に戻す
-                  </>
-                ) : (
-                  <>
-                    <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    大画面キオスク表示
-                  </>
-                )}
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                クラス管理
               </button>
-
-              <button
-                type="button"
-                onClick={() => closeSession(activeSession.sessionId)}
-                className="oa-btn-danger inline-flex items-center gap-1.5 px-3.5 py-2 text-xs whitespace-nowrap"
-              >
-                <PowerOff className="w-3.5 h-3.5" aria-hidden="true" />
-                受付を終了
-              </button>
-            </div>
+            )}
           </div>
 
-          <div className="grid lg:grid-cols-12 gap-6 items-start">
-            {/* QR Code Display Column */}
-            <div className="lg:col-span-6 oa-surface p-6 flex flex-col items-center text-center space-y-5">
-              <QrCodeDisplay
-                value={qrPayload}
-                size={isFullscreen ? 320 : 256}
-                label={`${activeSession.title} の出席QRコード`}
-              />
+          {error && (
+            <div role="alert" className="oa-banner-error p-2.5 text-xs shrink-0">
+              {error}
+            </div>
+          )}
 
-              <div className="w-full max-w-xs space-y-2">
-                <div className="flex items-center justify-between text-xs text-[color:var(--moss)] font-mono tabular-nums">
-                  <span>セキュリティトークン自動更新</span>
-                  <span className="font-semibold text-[color:var(--ink)]">あと {secondsLeft} 秒</span>
-                </div>
-                <div className="h-1.5 w-full bg-[color:color-mix(in_srgb,var(--ink)_10%,transparent)] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-[color:var(--leaf)] transition-all duration-500"
-                    style={{
-                      width: `${Math.max(
-                        4,
-                        Math.min(100, (secondsLeft / activeSession.rotationSeconds) * 100),
-                      )}%`,
-                    }}
-                  />
-                </div>
+          {/* 50 / 50 Split: Left Half Large QR Code, Right Half Large Digital Clock */}
+          <div className="flex-1 min-h-0 grid grid-rows-[minmax(0,1.35fr)_minmax(0,1fr)] lg:grid-rows-1 lg:grid-cols-2 gap-3 lg:gap-4 items-stretch">
+            {/* LEFT HALF: Large QR Display */}
+            <section
+              aria-label="出席確認用QRコード"
+              data-testid="qr-display-half"
+              className="oa-surface p-3 sm:p-5 flex flex-col items-center justify-between text-center gap-2 sm:gap-3 min-h-0 overflow-hidden"
+            >
+              <div className="w-full flex-1 min-h-0 flex items-center justify-center">
+                <QrCodeDisplay
+                  value={qrPayload}
+                  size={380}
+                  responsive
+                  label={`${activeSession.title} の出席QRコード`}
+                />
               </div>
 
-              <div className="w-full pt-3 border-t border-[color:color-mix(in_srgb,var(--ink)_10%,transparent)] flex flex-wrap items-center justify-between gap-3 text-left">
-                <div>
-                  <div className="text-xs text-[color:var(--moss)]">手入力用ワンタイムコード</div>
-                  <div
-                    className="text-lg font-bold font-mono tracking-wider text-[color:var(--ink)] tabular-nums"
-                    data-testid="active-session-token"
-                  >
-                    {activeSession.activeToken}
+              <div className="w-full max-w-md space-y-2 shrink-0">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs text-[color:var(--moss)] font-mono tabular-nums">
+                    <span>トークン自動更新</span>
+                    <span className="font-semibold text-[color:var(--ink)]">
+                      あと {secondsLeft} 秒
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full bg-[color:color-mix(in_srgb,var(--ink)_10%,transparent)] rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[color:var(--leaf)] transition-all duration-500"
+                      style={{
+                        width: `${Math.max(
+                          4,
+                          Math.min(100, (secondsLeft / activeSession.rotationSeconds) * 100),
+                        )}%`,
+                      }}
+                    />
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => rotateSessionToken(activeSession)}
-                    aria-label="QRトークンを今すぐ更新"
-                    className="oa-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                    今すぐ更新
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleCopyPayload}
-                    className="oa-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs"
-                  >
-                    {copied ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-[color:var(--leaf)]" aria-hidden="true" />
-                        コピー済
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-                        QR文字列コピー
-                      </>
-                    )}
-                  </button>
+
+                <div className="pt-2 border-t border-[color:color-mix(in_srgb,var(--ink)_10%,transparent)] flex flex-wrap items-center justify-between gap-2 text-left">
+                  <div className="flex items-baseline gap-2">
+                    <span className="text-xs text-[color:var(--moss)]">コード</span>
+                    <span
+                      className="text-sm sm:text-base font-bold font-mono tracking-wider text-[color:var(--ink)] tabular-nums"
+                      data-testid="active-session-token"
+                    >
+                      {activeSession.activeToken}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 sm:gap-2">
+                    <button
+                      type="button"
+                      onClick={() => rotateSessionToken(activeSession)}
+                      aria-label="QRトークンを今すぐ更新"
+                      className="oa-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs whitespace-nowrap"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      更新
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyPayload}
+                      className="oa-btn-secondary inline-flex items-center gap-1 px-2.5 py-1 text-xs whitespace-nowrap"
+                    >
+                      {copied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[color:var(--leaf)]" aria-hidden="true" />
+                          コピー済
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          コピー
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
               </div>
-            </div>
+            </section>
 
-            {/* Real-time Arrivals Column */}
-            <div className="lg:col-span-6 oa-surface p-6 space-y-5">
-              <div className="flex items-center justify-between border-b border-[color:color-mix(in_srgb,var(--ink)_10%,transparent)] pb-4">
-                <LiveSessionRing attended={attendedCount} total={members.length} />
-                <div className="text-right text-xs text-[color:var(--moss)] font-mono tabular-nums">
-                  <div>未記録 {Math.max(0, members.length - sessionRecords.length)} 名</div>
-                  <div className="mt-0.5">スキャン済 {sessionRecords.length} 名</div>
-                </div>
+            {/* RIGHT HALF: Large Digital Clock (Turns Red after Late Cutoff) */}
+            <section
+              aria-label="現在時刻と遅刻判定"
+              data-testid="digital-clock-half"
+              className="oa-surface p-4 sm:p-6 flex flex-col items-center justify-center text-center min-h-0 gap-2.5 sm:gap-4 overflow-hidden"
+            >
+              <div className="text-xs sm:text-base font-medium text-[color:var(--moss)] tracking-wide">
+                {formatClockDateJa(nowDate)}
               </div>
 
-              <div>
-                <h3 className="text-sm font-bold text-[color:var(--ink)] mb-3">
-                  リアルタイム出席状況
-                </h3>
-                {sessionRecords.length === 0 ? (
-                  <p className="text-sm text-[color:var(--moss)] py-8 text-center">
-                    生徒がQRコードをスキャンすると、ここにリアルタイムで表示されます。
-                  </p>
+              <div
+                data-testid="digital-clock-time"
+                data-late-state={isPastLateCutoff ? 'late' : 'on-time'}
+                className={`font-mono tabular-nums font-bold leading-none tracking-tight select-none transition-colors duration-200 text-[clamp(2.5rem,min(11vw,8dvh),4.5rem)] lg:text-[clamp(2.75rem,min(6.8vw,11dvh),6.25rem)] ${
+                  isPastLateCutoff ? 'text-[#dc2626]' : 'text-[color:var(--ink)]'
+                }`}
+              >
+                {formatClockHHMMSS(nowDate)}
+              </div>
+
+              <div className="w-full max-w-sm pt-2.5 sm:pt-4 border-t border-[color:color-mix(in_srgb,var(--ink)_10%,transparent)] space-y-1">
+                {hasLateCutoff ? (
+                  <>
+                    <div
+                      data-testid="digital-clock-status"
+                      className={`inline-flex items-center justify-center gap-2 text-sm sm:text-base font-semibold ${
+                        isPastLateCutoff ? 'text-[#dc2626]' : 'text-[color:var(--leaf)]'
+                      }`}
+                    >
+                      {isPastLateCutoff ? (
+                        <>
+                          <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>遅刻時刻（{lateCutoffHHMM}）を過ぎています</span>
+                        </>
+                      ) : (
+                        <>
+                          <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                          <span>遅刻判定時刻 {lateCutoffHHMM}</span>
+                        </>
+                      )}
+                    </div>
+                    <p className="text-xs sm:text-sm font-mono tabular-nums text-[color:var(--moss)]">
+                      {isPastLateCutoff
+                        ? 'この時刻以降のスキャンは「遅刻」として記録されます'
+                        : remainingText}
+                    </p>
+                  </>
                 ) : (
-                  <ul className="divide-y divide-[color:color-mix(in_srgb,var(--ink)_8%,transparent)] max-h-80 overflow-y-auto">
-                    {sessionRecords.map((rec) => (
-                      <li
-                        key={rec.attendanceId}
-                        className="py-2.5 flex items-center justify-between gap-3 text-sm"
-                      >
-                        <div className="min-w-0">
-                          <div className="font-medium text-[color:var(--ink)] truncate">
-                            {rec.memberName}
-                          </div>
-                          <div className="text-xs text-[color:var(--moss)] font-mono tabular-nums">
-                            {formatTimestampJa(rec.scannedAtMs).slice(11)}
-                            {rec.note ? ` · ${rec.note}` : ''}
-                          </div>
-                        </div>
-                        <StatusIndicator status={rec.status} />
-                      </li>
-                    ))}
-                  </ul>
+                  <div
+                    data-testid="digital-clock-status"
+                    className="inline-flex items-center justify-center gap-2 text-sm sm:text-base font-semibold text-[color:var(--moss)]"
+                  >
+                    <Clock className="w-4 h-4 shrink-0 text-[color:var(--leaf)]" aria-hidden="true" />
+                    <span>遅刻判定なし（通常受付中）</span>
+                  </div>
                 )}
               </div>
-            </div>
+            </section>
           </div>
         </div>
       ) : (
-        /* Start New Session Form */
+        /* Start New Session Form (fallback if arrived with no active session) */
         <div className="max-w-2xl mx-auto oa-surface p-6 space-y-5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -354,7 +440,7 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
                   {activeGroup?.name ? `${activeGroup.name} · ` : ''}新しいQR出席受付を開始
                 </h2>
                 <p className="text-xs text-[color:var(--moss)]">
-                  動的ワンタイムトークン付きQRコードを発行し、生徒のスキャンを受け付けます。
+                  遅刻判定の時刻を設定してからQRコードを表示します。
                 </p>
               </div>
             </div>
@@ -411,22 +497,29 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
                 </select>
               </div>
 
-              <div>
-                <label htmlFor="late-minutes" className="block text-xs font-medium text-[color:var(--moss)] mb-1">
-                  遅刻判定ライン（開始後）
-                </label>
-                <select
-                  id="late-minutes"
-                  value={lateAfterMinutes}
-                  onChange={(e) => setLateAfterMinutes(Number(e.target.value))}
-                  className="w-full px-3.5 py-2 text-sm"
-                >
-                  <option value={0}>遅刻判定なし（すべて出席）</option>
-                  <option value={5}>5分後から遅刻</option>
-                  <option value={10}>10分後から遅刻</option>
-                  <option value={15}>15分後から遅刻</option>
-                  <option value={30}>30分後から遅刻</option>
-                </select>
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="fallback-late-time" className="block text-xs font-medium text-[color:var(--moss)]">
+                    遅刻判定の時刻
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-[color:var(--moss)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={!enableLateCutoff}
+                      onChange={(e) => setEnableLateCutoff(!e.target.checked)}
+                      className="rounded border-[color:var(--leaf)] text-[color:var(--leaf)]"
+                    />
+                    <span>遅刻判定なし</span>
+                  </label>
+                </div>
+                <input
+                  id="fallback-late-time"
+                  type="time"
+                  disabled={!enableLateCutoff}
+                  value={lateTimeInput}
+                  onChange={(e) => setLateTimeInput(e.target.value)}
+                  className="w-full px-3.5 py-2 text-sm font-mono tabular-nums disabled:opacity-45"
+                />
               </div>
             </div>
 
@@ -481,7 +574,7 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
             <button
               type="submit"
               disabled={starting}
-              className="oa-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm"
+              className="oa-btn-primary inline-flex items-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap"
             >
               <QrCode className="w-4 h-4" aria-hidden="true" />
               {starting ? '準備中...' : 'QRコードを表示して受付開始'}
@@ -489,6 +582,90 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
           </form>
         </div>
       )}
+
+      {/* Back Button Confirmation Popup: Close Session or Keep Active */}
+      <AnimatePresence>
+        {showBackModal && activeSession && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="fixed inset-0 z-50 bg-[#0d1b1b]/50 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="qr-back-close-dialog-title"
+              data-testid="qr-back-confirm-dialog"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+              className="oa-surface bg-white/95 max-w-md w-full p-6 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <PowerOff
+                    className="w-5 h-5 text-[color:var(--error)] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <h3
+                      id="qr-back-close-dialog-title"
+                      className="text-base font-bold text-[color:var(--ink)]"
+                    >
+                      出席受付を終了しますか？
+                    </h3>
+                    <p className="text-xs text-[color:var(--moss)] mt-1 leading-relaxed">
+                      「{activeSession.title}」のQR出席受付が進行中です。受付を終了してから戻るか、受付を続けたまま戻るか選択してください。
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="閉じる"
+                  disabled={closingSession}
+                  onClick={() => setShowBackModal(false)}
+                  className="p-1.5 text-[color:var(--moss)] hover:text-[color:var(--ink)] rounded-lg shrink-0"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={closingSession}
+                  onClick={() => void handleCloseAndBack()}
+                  data-testid="confirm-close-and-back"
+                  className="oa-btn-danger w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm whitespace-nowrap"
+                >
+                  <PowerOff className="w-4 h-4" aria-hidden="true" />
+                  <span>{closingSession ? '終了処理中...' : '受付を終了して戻る'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={closingSession}
+                  onClick={handleKeepActiveAndBack}
+                  data-testid="confirm-keep-and-back"
+                  className="oa-btn-primary w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm whitespace-nowrap"
+                >
+                  <span>受付を続けたまま戻る</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={closingSession}
+                  onClick={() => setShowBackModal(false)}
+                  className="oa-btn-secondary w-full px-4 py-2 text-xs whitespace-nowrap"
+                >
+                  キャンセル
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -184,9 +184,9 @@ export function LoginScreen() {
         >
           <div className="oa-surface p-5 space-y-2">
             <QrCode className="w-5 h-5 text-[color:var(--leaf)]" aria-hidden="true" />
-            <h3 className="text-sm font-bold text-[color:var(--ink)]">大画面キオスクQR配信</h3>
+            <h3 className="text-sm font-bold text-[color:var(--ink)]">QRコード＆デジタル時計表示</h3>
             <p className="text-xs text-[color:color-mix(in_srgb,var(--ink)_72%,transparent)] leading-relaxed">
-              先生用モニターやタブレットにQRコードを大きく表示。リアルタイムで到着人数がカウントアップされます。
+              モニターやタブレットにQRコードとデジタル時計を大きく並べて表示。遅刻時刻を過ぎると時計が赤く切り替わります。
             </p>
           </div>
           <div className="oa-surface p-5 space-y-2">

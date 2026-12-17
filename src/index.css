@@ -37,6 +37,7 @@
   input[type="email"],
   input[type="password"],
   input[type="search"],
+  input[type="time"],
   select,
   textarea {
     border: 1.5px solid color-mix(in srgb, var(--ink) 18%, transparent);
@@ -55,6 +56,7 @@
   input[type="email"]:focus,
   input[type="password"]:focus,
   input[type="search"]:focus,
+  input[type="time"]:focus,
   select:focus,
   textarea:focus {
     border-color: var(--leaf);
@@ -74,7 +76,7 @@
 }
 
 .oa-page {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
   position: relative;

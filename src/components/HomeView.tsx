@@ -550,7 +550,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   const showDeepLinkStatusBanner = Boolean(joiningDeepLink || deepLinkJoinError);
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
+    <div className="max-w-6xl mx-auto space-y-4">
       {/* Deep-Link Auto-Join Status / Error Banner */}
       <AnimatePresence mode="popLayout">
         {showDeepLinkStatusBanner && (
@@ -698,93 +698,19 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
         )}
       </AnimatePresence>
 
-      {/* TOP-CENTER HERO: 1:1 Square Camera Preview & QR Scan Button */}
+      {/* TOP-CENTER HERO: Compact Horizontal on Desktop, Stacked on Mobile */}
       <motion.section
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.22, ease: EASE_OUT_EXPO }}
         aria-label="QR出席・招待スキャン"
-        className="oa-surface px-5 py-6 sm:px-8 sm:py-7"
+        className="oa-surface px-4 py-4 sm:px-6 sm:py-5"
       >
-        <div className="max-w-md mx-auto flex flex-col items-center text-center space-y-4">
-          <div className="space-y-1">
-            <h1
-              className="text-xl sm:text-2xl font-medium text-[color:var(--ink)] tracking-tight"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              QRスキャン
-            </h1>
-            <p className="text-xs text-[color:var(--moss)]">
-              出席QR・招待用QRをかざすだけで即座に記録・クラス参加が完了します
-            </p>
-          </div>
-
-          <AnimatePresence mode="popLayout">
-            {scanSuccess && (
-              <motion.div
-                key="checkin-success"
-                initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
-                role="status"
-                data-testid="checkin-success-banner"
-                className="oa-banner-ok w-full p-3 flex items-center gap-2.5 text-left"
-              >
-                <CheckCircle2 className="w-4 h-4 text-[color:var(--leaf)] shrink-0" aria-hidden="true" />
-                <div className="text-xs font-bold">
-                  「{scanSuccess.sessionTitle}」の{scanSuccess.status === 'late' ? '遅刻' : '出席'}を記録しました
-                </div>
-              </motion.div>
-            )}
-
-            {joinedClassBanner && (
-              <motion.div
-                key="join-success"
-                initial={{ opacity: 0, y: -6, scale: 0.98 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -6, scale: 0.98 }}
-                transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
-                role="status"
-                data-testid="join-success-banner"
-                className="oa-banner-ok w-full p-3.5 flex flex-wrap items-center justify-between gap-3 text-left"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Sparkles className="w-4 h-4 text-[color:var(--leaf)] shrink-0" aria-hidden="true" />
-                  <div className="text-xs font-bold min-w-0 break-words">
-                    {joinedClassBanner.message}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => openJoinedClass(joinedClassBanner.groupId)}
-                  className="oa-btn-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
-                >
-                  <span>クラスに入る</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              </motion.div>
-            )}
-
-            {scanError && (
-              <motion.div
-                key="scan-error"
-                initial={{ opacity: 0, y: -6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
-                role="alert"
-                className="oa-banner-error w-full p-3 text-xs text-left leading-relaxed"
-              >
-                {scanError}
-              </motion.div>
-            )}
-          </AnimatePresence>
-
+        <div className="max-w-3xl mx-auto flex flex-col md:flex-row items-center justify-center gap-5 md:gap-8">
           {/* 1:1 Square Camera Preview */}
           <div
             data-testid="camera-preview-square"
-            className="w-56 sm:w-64 aspect-square bg-[color:var(--ink)] rounded-2xl overflow-hidden relative flex items-center justify-center border border-[color:color-mix(in_srgb,var(--ink)_20%,transparent)]"
+            className="w-44 sm:w-48 aspect-square shrink-0 bg-[color:var(--ink)] rounded-2xl overflow-hidden relative flex items-center justify-center border border-[color:color-mix(in_srgb,var(--ink)_20%,transparent)]"
           >
             {/* Always-mounted video element so WebKit/iOS Safari binds stream & plays on 1st tap */}
             <video
@@ -798,8 +724,8 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             />
 
             {!cameraActive && (
-              <div className="relative z-10 flex flex-col items-center justify-center p-5 space-y-2.5 text-[color:var(--foam)]">
-                <Camera className="w-9 h-9 text-[color:var(--lime)] opacity-85" aria-hidden="true" />
+              <div className="relative z-10 flex flex-col items-center justify-center p-4 space-y-2 text-[color:var(--foam)] text-center">
+                <Camera className="w-8 h-8 text-[color:var(--lime)] opacity-85" aria-hidden="true" />
                 <span className="text-xs opacity-75 leading-relaxed">
                   {cameraOpening ? 'カメラを起動しています...' : 'カメラプレビュー（1:1）'}
                 </span>
@@ -810,17 +736,17 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             {cameraActive && !submittingScan && (
               <motion.div
                 aria-hidden="true"
-                initial={{ y: -76, opacity: 0.5 }}
-                animate={{ y: [-76, 76, -76], opacity: [0.55, 0.95, 0.55] }}
+                initial={{ y: -64, opacity: 0.5 }}
+                animate={{ y: [-64, 64, -64], opacity: [0.55, 0.95, 0.55] }}
                 transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
-                className="motion-reduce:hidden pointer-events-none absolute left-5 right-5 h-0.5 rounded-full bg-[color:var(--lime)]"
+                className="motion-reduce:hidden pointer-events-none absolute left-4 right-4 h-0.5 rounded-full bg-[color:var(--lime)]"
               />
             )}
 
             {/* Live Bottom Hint inside Camera Frame */}
             {cameraActive && !submittingScan && (
-              <div className="pointer-events-none absolute bottom-3 inset-x-3 flex justify-center">
-                <span className="px-2.5 py-1 rounded-md bg-[#0d1b1b]/80 text-[11px] font-medium text-[color:var(--foam)] backdrop-blur-xs text-center leading-snug">
+              <div className="pointer-events-none absolute bottom-2.5 inset-x-2.5 flex justify-center">
+                <span className="px-2 py-0.5 rounded-md bg-[#0d1b1b]/80 text-[11px] font-medium text-[color:var(--foam)] backdrop-blur-xs text-center leading-snug">
                   {scanHint || 'QRコードを枠内に合わせてください'}
                 </span>
               </div>
@@ -834,9 +760,9 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                   animate={{ opacity: 1 }}
                   exit={{ opacity: 0 }}
                   transition={{ duration: 0.14 }}
-                  className="absolute inset-0 bg-[#0d1b1b]/80 backdrop-blur-xs flex flex-col items-center justify-center p-4 gap-2.5 text-[color:var(--foam)]"
+                  className="absolute inset-0 bg-[#0d1b1b]/80 backdrop-blur-xs flex flex-col items-center justify-center p-4 gap-2 text-[color:var(--foam)]"
                 >
-                  <Loader2 className="w-7 h-7 text-[color:var(--lime)] animate-spin" aria-hidden="true" />
+                  <Loader2 className="w-6 h-6 text-[color:var(--lime)] animate-spin" aria-hidden="true" />
                   <span className="text-xs font-semibold">{scanStatusLabel}</span>
                 </motion.div>
               )}
@@ -845,76 +771,152 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             {/* Viewfinder Corner Brackets */}
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-4 rounded-lg"
+              className="pointer-events-none absolute inset-3.5 rounded-lg"
             >
-              <span className="absolute top-0 left-0 w-4 h-4 border-t-2 border-l-2 border-[color:var(--lime)] rounded-tl-sm" />
-              <span className="absolute top-0 right-0 w-4 h-4 border-t-2 border-r-2 border-[color:var(--lime)] rounded-tr-sm" />
-              <span className="absolute bottom-0 left-0 w-4 h-4 border-b-2 border-l-2 border-[color:var(--lime)] rounded-bl-sm" />
-              <span className="absolute bottom-0 right-0 w-4 h-4 border-b-2 border-r-2 border-[color:var(--lime)] rounded-br-sm" />
+              <span className="absolute top-0 left-0 w-3.5 h-3.5 border-t-2 border-l-2 border-[color:var(--lime)] rounded-tl-sm" />
+              <span className="absolute top-0 right-0 w-3.5 h-3.5 border-t-2 border-r-2 border-[color:var(--lime)] rounded-tr-sm" />
+              <span className="absolute bottom-0 left-0 w-3.5 h-3.5 border-b-2 border-l-2 border-[color:var(--lime)] rounded-bl-sm" />
+              <span className="absolute bottom-0 right-0 w-3.5 h-3.5 border-b-2 border-r-2 border-[color:var(--lime)] rounded-br-sm" />
             </div>
             <canvas ref={canvasRef} className="hidden" />
           </div>
 
-          {/* Primary Read Action Button */}
-          <div className="w-full flex flex-wrap items-center justify-center gap-2.5">
-            {!cameraActive ? (
-              <button
-                type="button"
-                disabled={cameraOpening || submittingScan}
-                onClick={startCamera}
-                className="oa-btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
+          {/* Right Side (Desktop) / Below (Mobile): Heading, Status, Primary Actions */}
+          <div className="flex-1 min-w-0 w-full flex flex-col items-center md:items-start text-center md:text-left space-y-3">
+            <div className="space-y-0.5">
+              <h1
+                className="text-xl sm:text-2xl font-medium text-[color:var(--ink)] tracking-tight"
+                style={{ fontFamily: 'var(--font-display)' }}
               >
-                <Camera className="w-4 h-4" aria-hidden="true" />
-                {cameraOpening ? '起動中...' : scanError ? 'もう一度読み取る' : 'QRを読み取る'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={stopCamera}
-                className="oa-btn-danger inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
-              >
-                <StopCircle className="w-4 h-4" aria-hidden="true" />
-                カメラを停止
-              </button>
-            )}
+                QRスキャン
+              </h1>
+              <p className="text-xs text-[color:var(--moss)]">
+                出席QR・招待用QRをかざすだけで即座に記録・クラス参加が完了します
+              </p>
+            </div>
 
-            {isDemoMode && anyActiveDemoSession && (
-              <button
-                type="button"
-                disabled={submittingScan}
-                onClick={() =>
-                  submitParsedQr(
-                    encodeQrPayload(
-                      anyActiveDemoSession.groupId,
-                      anyActiveDemoSession.sessionId,
-                      anyActiveDemoSession.activeToken,
-                    ),
-                    'qr',
-                  )
-                }
-                className="oa-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm whitespace-nowrap shrink-0"
-              >
-                <QrCode className="w-4 h-4 text-[color:var(--leaf)]" aria-hidden="true" />
-                表示中のQRをスキャン（デモ）
-              </button>
-            )}
-          </div>
-
-          {/* Compact Disclosure for Manual Entry & Optional Note */}
-          <div className="w-full pt-1">
-            <button
-              type="button"
-              aria-expanded={showManualPanel}
-              onClick={() => setShowManualPanel((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[color:var(--leaf)] underline-offset-4 hover:underline transition-colors"
-            >
-              <span>URL・コード手入力 / 連絡メモ</span>
-              {showManualPanel ? (
-                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            <AnimatePresence mode="popLayout">
+              {scanSuccess && (
+                <motion.div
+                  key="checkin-success"
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                  transition={{ duration: 0.18, ease: EASE_OUT_EXPO }}
+                  role="status"
+                  data-testid="checkin-success-banner"
+                  className="oa-banner-ok w-full p-2.5 flex items-center gap-2 text-left"
+                >
+                  <CheckCircle2 className="w-4 h-4 text-[color:var(--leaf)] shrink-0" aria-hidden="true" />
+                  <div className="text-xs font-bold">
+                    「{scanSuccess.sessionTitle}」の{scanSuccess.status === 'late' ? '遅刻' : '出席'}を記録しました
+                  </div>
+                </motion.div>
               )}
-            </button>
+
+              {joinedClassBanner && (
+                <motion.div
+                  key="join-success"
+                  initial={{ opacity: 0, y: -6, scale: 0.98 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -6, scale: 0.98 }}
+                  transition={{ duration: 0.2, ease: EASE_OUT_EXPO }}
+                  role="status"
+                  data-testid="join-success-banner"
+                  className="oa-banner-ok w-full p-3 flex flex-wrap items-center justify-between gap-2 text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Sparkles className="w-4 h-4 text-[color:var(--leaf)] shrink-0" aria-hidden="true" />
+                    <div className="text-xs font-bold min-w-0 break-words">
+                      {joinedClassBanner.message}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openJoinedClass(joinedClassBanner.groupId)}
+                    className="oa-btn-primary inline-flex items-center gap-1 px-3 py-1.5 text-xs whitespace-nowrap shrink-0"
+                  >
+                    <span>クラスに入る</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </motion.div>
+              )}
+
+              {scanError && (
+                <motion.div
+                  key="scan-error"
+                  initial={{ opacity: 0, y: -6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+                  role="alert"
+                  className="oa-banner-error w-full p-2.5 text-xs text-left leading-relaxed"
+                >
+                  {scanError}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Primary Read Action Button */}
+            <div className="w-full flex flex-wrap items-center justify-center md:justify-start gap-2.5">
+              {!cameraActive ? (
+                <button
+                  type="button"
+                  disabled={cameraOpening || submittingScan}
+                  onClick={startCamera}
+                  className="oa-btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
+                >
+                  <Camera className="w-4 h-4" aria-hidden="true" />
+                  {cameraOpening ? '起動中...' : scanError ? 'もう一度読み取る' : 'QRを読み取る'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={stopCamera}
+                  className="oa-btn-danger inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
+                >
+                  <StopCircle className="w-4 h-4" aria-hidden="true" />
+                  カメラを停止
+                </button>
+              )}
+
+              {isDemoMode && anyActiveDemoSession && (
+                <button
+                  type="button"
+                  disabled={submittingScan}
+                  onClick={() =>
+                    submitParsedQr(
+                      encodeQrPayload(
+                        anyActiveDemoSession.groupId,
+                        anyActiveDemoSession.sessionId,
+                        anyActiveDemoSession.activeToken,
+                      ),
+                      'qr',
+                    )
+                  }
+                  className="oa-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm whitespace-nowrap shrink-0"
+                >
+                  <QrCode className="w-4 h-4 text-[color:var(--leaf)]" aria-hidden="true" />
+                  表示中のQRをスキャン（デモ）
+                </button>
+              )}
+            </div>
+
+            {/* Compact Disclosure for Manual Entry & Optional Note */}
+            <div className="w-full">
+              <button
+                type="button"
+                aria-expanded={showManualPanel}
+                onClick={() => setShowManualPanel((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[color:var(--leaf)] underline-offset-4 hover:underline transition-colors"
+              >
+                <span>URL・コード手入力 / 連絡メモ</span>
+                {showManualPanel ? (
+                  <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+              </button>
 
             <AnimatePresence initial={false}>
               {showManualPanel && (
@@ -975,6 +977,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                 </motion.form>
               )}
             </AnimatePresence>
+            </div>
           </div>
         </div>
       </motion.section>

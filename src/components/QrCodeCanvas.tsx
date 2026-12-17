@@ -5,6 +5,7 @@ interface QrCodeDisplayProps {
   value: string;
   size?: number;
   label?: string;
+  responsive?: boolean;
 }
 
 export async function generateQrPngDataUrl(value: string, size = 512): Promise<string> {
@@ -19,7 +20,12 @@ export async function generateQrPngDataUrl(value: string, size = 512): Promise<s
   });
 }
 
-export function QrCodeDisplay({ value, size = 240, label = '出席確認用QRコード' }: QrCodeDisplayProps) {
+export function QrCodeDisplay({
+  value,
+  size = 240,
+  label = '出席確認用QRコード',
+  responsive = false,
+}: QrCodeDisplayProps) {
   const [svgMarkup, setSvgMarkup] = useState<string>('');
 
   useEffect(() => {
@@ -44,6 +50,29 @@ export function QrCodeDisplay({ value, size = 240, label = '出席確認用QRコ
       cancelled = true;
     };
   }, [value, size]);
+
+  if (responsive) {
+    return (
+      <div
+        className="h-full max-h-[420px] max-w-full w-auto aspect-square flex items-center justify-center bg-white border border-[color:color-mix(in_srgb,var(--ink)_14%,transparent)] rounded-2xl p-2.5 sm:p-4"
+        role="img"
+        aria-label={label}
+        data-testid="qr-code-display"
+      >
+        {svgMarkup ? (
+          <img
+            src={`data:image/svg+xml;utf8,${encodeURIComponent(svgMarkup)}`}
+            alt={label}
+            className="w-full h-full object-contain block rounded-lg"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center text-xs text-[color:var(--moss)] bg-[color:var(--foam)] rounded-lg">
+            QR生成中...
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div

@@ -10,11 +10,16 @@ import {
   encodeJoinQrLink,
   encodeQrPayload,
   formatAppError,
+  formatClockDateJa,
+  formatClockHHMMSS,
+  formatTimeHHMM,
   generateSecurityToken,
+  getDefaultLateTimeInput,
   isValidEmailAddress,
   normalizeAllowedDomain,
   normalizeEmail,
   parseAnyQrPayload,
+  parseLateTimeInputToMs,
   parseQrPayload,
   resolveAttendanceStatus,
   sanitizeCsvCell,
@@ -310,4 +315,18 @@ test('formatAppError translates FirestoreErrorInfo JSON and permission errors cl
 
   assert.match(formatAppError(new Error('Missing or insufficient permissions.')), /アクセス権限が不足/);
   assert.equal(formatAppError(new Error('通常のエラーメッセージ')), '通常のエラーメッセージ');
+});
+
+test('clock formatting and HH:MM late cutoff parsing helpers work accurately', () => {
+  const ref = new Date(2026, 11, 16, 16, 5, 9);
+  assert.equal(formatClockHHMMSS(ref), '16:05:09');
+  assert.equal(formatClockDateJa(ref), '2026年12月16日（水）');
+  assert.equal(getDefaultLateTimeInput(15, ref), '16:20');
+
+  const cutoffMs = parseLateTimeInputToMs('16:30', ref);
+  assert.equal(formatTimeHHMM(cutoffMs), '16:30');
+  assert.equal(resolveAttendanceStatus(cutoffMs - 1000, cutoffMs), 'present');
+  assert.equal(resolveAttendanceStatus(cutoffMs + 1000, cutoffMs), 'late');
+  assert.equal(parseLateTimeInputToMs('invalid', ref), 0);
+  assert.equal(parseLateTimeInputToMs('', ref), 0);
 });

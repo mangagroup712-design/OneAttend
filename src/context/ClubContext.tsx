@@ -54,6 +54,7 @@ import {
   subscribeUserMemberships,
   syncMyMemberProfileInFirestore,
   transferOwnershipInFirestore,
+  updateActiveSessionSettingsInFirestore,
   updateGroupJoinTokenInFirestore,
   upsertAttendanceByOwnerInFirestore,
   verifyMemberExistsOnServer,
@@ -63,10 +64,16 @@ export interface StartSessionInput {
   title: string;
   rotationSeconds: number;
   lateAfterMinutes: number;
+  lateAfterMs?: number;
   requireLocation: boolean;
   locationLat: number;
   locationLng: number;
   locationRadiusMeters: number;
+}
+
+export interface LaunchQrOptions {
+  title?: string;
+  lateAfterMs?: number;
 }
 
 interface ClubContextValue {
@@ -120,7 +127,7 @@ interface ClubContextValue {
   removeMember: (targetUid: string) => Promise<void>;
   transferOwnership: (newOwnerUid: string) => Promise<void>;
   startSession: (input: StartSessionInput) => Promise<string>;
-  launchOneTapQr: (groupId: string) => Promise<void>;
+  launchOneTapQr: (groupId: string, options?: LaunchQrOptions) => Promise<void>;
   rotateSessionToken: (session: AttendanceSession) => Promise<void>;
   closeSession: (sessionId: string) => Promise<void>;
   checkInWithQr: (
@@ -1266,6 +1273,12 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       }
       const sessionId = generateSafeId('sess');
       const now = Date.now();
+      const resolvedLateAfterMs =
+        typeof input.lateAfterMs === 'number'
+          ? Math.max(0, Math.floor(input.lateAfterMs))
+          : input.lateAfterMinutes > 0
+            ? now + input.lateAfterMinutes * 60_000
+            : 0;
       const newSession: AttendanceSession = {
         sessionId,
         groupId: activeGroup.groupId,
@@ -1277,7 +1290,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         previousToken: '',
         tokenExpiresAtMs: now + (input.rotationSeconds + 15) * 1000,
         rotationSeconds: input.rotationSeconds,
-        lateAfterMs: input.lateAfterMinutes > 0 ? now + input.lateAfterMinutes * 60_000 : 0,
+        lateAfterMs: resolvedLateAfterMs,
         requireLocation: input.requireLocation,
         locationLat: input.locationLat,
         locationLng: input.locationLng,
@@ -1303,7 +1316,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
   );
 
   const launchOneTapQr = useCallback(
-    async (groupId: string): Promise<void> => {
+    async (groupId: string, options?: LaunchQrOptions): Promise<void> => {
       if (!activeUser) throw new Error('ログインが必要です。');
       const targetGroup = groups.find((g) => g.groupId === groupId);
       if (!targetGroup || targetGroup.ownerId !== activeUser.uid) {
@@ -1311,18 +1324,53 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       }
       setActiveGroupId(groupId);
 
-      // If an active session already exists for this group, open it directly
-      if (activeSessionByGroup[groupId]) {
-        return;
-      }
-
       const now = Date.now();
       const d = new Date(now);
-      const defaultTitle = `出席受付 (${d.getMonth() + 1}/${d.getDate()})`;
+      const customTitle = options?.title?.trim();
+      const resolvedLateAfterMs =
+        typeof options?.lateAfterMs === 'number'
+          ? Math.max(0, Math.floor(options.lateAfterMs))
+          : now + 15 * 60_000;
+
+      // If an active session already exists for this group, optionally update its late cutoff/title and open it
+      if (activeSessionByGroup[groupId]) {
+        if (options && (typeof options.lateAfterMs === 'number' || customTitle)) {
+          if (!isDemoMode) {
+            const updated = await updateActiveSessionSettingsInFirestore(groupId, activeUser.uid, {
+              lateAfterMs: resolvedLateAfterMs,
+              title: customTitle,
+            });
+            if (updated) return;
+          } else {
+            setDemoState((prev) => ({
+              ...prev,
+              sessionsByGroup: {
+                ...prev.sessionsByGroup,
+                [groupId]: (prev.sessionsByGroup[groupId] ?? []).map((s) =>
+                  s.status === 'active'
+                    ? {
+                        ...s,
+                        lateAfterMs: resolvedLateAfterMs,
+                        title: customTitle || s.title,
+                        updatedAtMs: now,
+                      }
+                    : s,
+                ),
+              },
+            }));
+            return;
+          }
+        } else {
+          return;
+        }
+      }
+
+      const defaultTitle = customTitle || `出席受付 (${d.getMonth() + 1}/${d.getDate()})`;
       const defaultInput: StartSessionInput = {
         title: defaultTitle,
         rotationSeconds: 30,
         lateAfterMinutes: 15,
+        lateAfterMs: resolvedLateAfterMs,
         requireLocation: false,
         locationLat: 35.0,
         locationLng: 139.0,
@@ -1346,7 +1394,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         previousToken: '',
         tokenExpiresAtMs: now + 45_000,
         rotationSeconds: 30,
-        lateAfterMs: now + 15 * 60_000,
+        lateAfterMs: resolvedLateAfterMs,
         requireLocation: false,
         locationLat: 35.0,
         locationLng: 139.0,

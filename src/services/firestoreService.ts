@@ -752,6 +752,7 @@ export async function startSessionInFirestore(
     title: string;
     rotationSeconds: number;
     lateAfterMinutes: number;
+    lateAfterMs?: number;
     requireLocation: boolean;
     locationLat: number;
     locationLng: number;
@@ -762,7 +763,12 @@ export async function startSessionInFirestore(
   const activeToken = generateSecurityToken(8);
   const nowMs = Date.now();
   const expiresAt = Timestamp.fromMillis(nowMs + (params.rotationSeconds + 15) * 1000);
-  const lateAfterMs = params.lateAfterMinutes > 0 ? nowMs + params.lateAfterMinutes * 60_000 : 0;
+  const lateAfterMs =
+    typeof params.lateAfterMs === 'number'
+      ? Math.max(0, Math.floor(params.lateAfterMs))
+      : params.lateAfterMinutes > 0
+        ? nowMs + params.lateAfterMinutes * 60_000
+        : 0;
 
   const batch = writeBatch(db);
   batch.set(doc(db, 'groups', group.groupId, 'sessions', sessionId), {
@@ -794,6 +800,38 @@ export async function startSessionInFirestore(
     return sessionId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, `groups/${group.groupId}/sessions/${sessionId}`);
+  }
+}
+
+export async function updateActiveSessionSettingsInFirestore(
+  groupId: string,
+  ownerUid: string,
+  params: {
+    lateAfterMs: number;
+    title?: string;
+  },
+): Promise<boolean> {
+  const path = `groups/${groupId}/sessions`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'groups', groupId, 'sessions'), where('groupOwnerId', '==', ownerUid)),
+    );
+    const activeDoc = snap.docs.find((d) => d.data().status === 'active');
+    if (!activeDoc) return false;
+
+    const cleanLateMs = Math.max(0, Math.floor(params.lateAfterMs));
+    const cleanTitle = params.title?.trim().slice(0, BLUEPRINT_LIMITS.SESSION_TITLE_MAX);
+    const updatePayload: Record<string, unknown> = {
+      lateAfterMs: cleanLateMs,
+      updatedAt: serverTimestamp(),
+    };
+    if (cleanTitle) {
+      updatePayload.title = cleanTitle;
+    }
+    await updateDoc(activeDoc.ref, updatePayload);
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 

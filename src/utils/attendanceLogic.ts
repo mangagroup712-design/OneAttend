@@ -275,6 +275,48 @@ export function formatTimestampJa(ms: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+export function formatTimeHHMM(ms: number): string {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function formatClockHHMMSS(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+const WEEKDAYS_JA = ['日', '月', '火', '水', '木', '金', '土'] as const;
+
+export function formatClockDateJa(date: Date): string {
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日（${WEEKDAYS_JA[date.getDay()]}）`;
+}
+
+export function getDefaultLateTimeInput(offsetMinutes = 15, now: Date = new Date()): string {
+  const target = new Date(now.getTime() + offsetMinutes * 60_000);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(target.getHours())}:${pad(target.getMinutes())}`;
+}
+
+export function parseLateTimeInputToMs(timeHHMM: string, referenceNow: Date = new Date()): number {
+  const trimmed = timeHHMM.trim();
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(trimmed);
+  if (!match) return 0;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  const dt = new Date(
+    referenceNow.getFullYear(),
+    referenceNow.getMonth(),
+    referenceNow.getDate(),
+    hours,
+    minutes,
+    0,
+    0,
+  );
+  return Math.max(0, Math.floor(dt.getTime()));
+}
+
 export function buildAttendanceCsv(
   sessions: AttendanceSession[],
   records: AttendanceRecord[],

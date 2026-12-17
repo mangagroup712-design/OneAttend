@@ -373,6 +373,14 @@ def diag_screen(win) -> None:
         pass
     addstr_center(win, 21, 0, width, "OneAttend ターミナル")
     addstr_center(win, 23, 0, width, "q: 終了")
+    addstr_center(win, 25, 0, width, "H pair: " + test, curses.color_pair(C_TEXT))
+    addstr_center(win, 27, 0, width, "I bold: " + test, curses.A_BOLD)
+    addstr_center(win, 29, 0, width, "J pair+bold: " + test,
+                  curses.color_pair(C_CLOCK) | curses.A_BOLD)
+    addstr_center(win, 31, 0, width, "K selected: " + test,
+                  curses.color_pair(C_SELECTED))
+    addstr_center(win, 33, 0, width, "L dim: " + test,
+                  curses.color_pair(C_MUTED) | curses.A_DIM)
     win.refresh()
     win.timeout(-1)
     win.getch()

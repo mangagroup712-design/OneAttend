@@ -268,8 +268,16 @@ def addstr(win, y: int, x: int, text: str, attr: int = 0, max_width: int | None 
         avail = min(avail, max_width)
     if avail <= 0:
         return
+    # windows-curses truncates wide-character strings when the attribute
+    # is passed to addstr; attron/attroff around a plain addstr works.
     try:
-        win.addstr(y, x, clip_width(text, avail), attr)
+        if attr:
+            win.attron(attr)
+        try:
+            win.addstr(y, x, clip_width(text, avail))
+        finally:
+            if attr:
+                win.attroff(attr)
     except curses.error:
         pass
 

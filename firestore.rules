@@ -168,8 +168,10 @@ service cloud.firestore {
           'sessionId', 'groupId', 'groupOwnerId', 'title', 'dateKey', 'status',
           'activeToken', 'previousToken', 'tokenExpiresAt', 'rotationSeconds',
           'lateAfterMs', 'requireLocation', 'locationLat', 'locationLng',
-          'locationRadiusMeters', 'createdAt', 'updatedAt'
+          'locationRadiusMeters', 'createdAt', 'updatedAt', 'startedByDeviceId'
         ]) &&
+        (!('startedByDeviceId' in data) ||
+          (data.startedByDeviceId is string && data.startedByDeviceId.size() <= 64)) &&
         data.sessionId == sessionId &&
         isValidId(data.sessionId) &&
         data.groupId == groupId &&

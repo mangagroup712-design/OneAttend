@@ -507,7 +507,7 @@ async function rotateIfDue(client, session) {
   return client.patchDoc(session.path, {
     previousToken: str(session.data.activeToken),
     activeToken: nextToken,
-    tokenExpiresAt: nextExpiry,
+    tokenExpiresAt: new Date(nextExpiry),
     updatedAt: new Date(now),
   });
 }
@@ -935,7 +935,7 @@ export async function handleRequest(request, env, ctx) {
               path: `groups/${groupId}/sessions/${sessionId}`,
               data: {
                 ...sessionData,
-                tokenExpiresAt: now + (ROTATION_SECONDS + TOKEN_GRACE_SECONDS) * 1000,
+                tokenExpiresAt: new Date(now + (ROTATION_SECONDS + TOKEN_GRACE_SECONDS) * 1000),
                 createdAt: now,
               },
             }),

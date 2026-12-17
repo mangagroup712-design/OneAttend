@@ -490,7 +490,7 @@ async function rotateIfDue(groupId: string, session: FsDoc): Promise<FsDoc> {
   return patchDoc(session.path, {
     previousToken: str(session.data.activeToken),
     activeToken: nextToken,
-    tokenExpiresAt: nextExpiry,
+    tokenExpiresAt: new Date(nextExpiry),
     updatedAt: new Date(now),
   });
 }
@@ -826,7 +826,7 @@ export function registerTerminalRoutes(
               path: `groups/${groupId}/sessions/${sessionId}`,
               data: {
                 ...sessionData,
-                tokenExpiresAt: now + (ROTATION_SECONDS + TOKEN_GRACE_SECONDS) * 1000,
+                tokenExpiresAt: new Date(now + (ROTATION_SECONDS + TOKEN_GRACE_SECONDS) * 1000),
                 createdAt: now,
               },
             }),

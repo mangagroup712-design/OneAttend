@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import curses
 import json
+import locale
 import os
 import platform
 import sys
@@ -267,18 +268,10 @@ def addstr(win, y: int, x: int, text: str, attr: int = 0, max_width: int | None 
         avail = min(avail, max_width)
     if avail <= 0:
         return
-    # Draw character by character: windows-curses (PDCurses) truncates
-    # strings containing wide characters when drawn in one addstr call.
-    col = x
-    for ch in clip_width(text, avail):
-        w = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
-        if col + w > x + avail:
-            break
-        try:
-            win.addstr(y, col, ch, attr)
-        except curses.error:
-            pass
-        col += w
+    try:
+        win.addstr(y, x, clip_width(text, avail), attr)
+    except curses.error:
+        pass
 
 
 def addstr_center(win, y: int, x: int, width: int, text: str, attr: int = 0) -> None:
@@ -760,6 +753,12 @@ def main() -> int:
     parser.add_argument("--server", default=None, help=f"server URL (default {DEFAULT_SERVER})")
     parser.add_argument("--config", default=None, help="config file path")
     args = parser.parse_args()
+    # Required for wide (Japanese) characters: without a locale, curses
+    # truncates strings containing wide characters.
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass
     try:
         return curses.wrapper(app, args)
     except KeyboardInterrupt:

@@ -21,7 +21,7 @@ const TERMINAL_API_BASE = String(
   import.meta.env.VITE_TERMINAL_API_URL ?? 'https://1attend.max7.work',
 ).replace(/\/+$/, '');
 
-async function terminalApi<T>(path: string, init?: RequestInit): Promise<T> {
+export async function terminalApi<T>(path: string, init?: RequestInit): Promise<T> {
   const user = auth.currentUser;
   if (!user) throw new Error('unauthorized');
   const idToken = await user.getIdToken();

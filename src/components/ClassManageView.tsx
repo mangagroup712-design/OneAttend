@@ -14,6 +14,7 @@ import { MemberManagementPanel } from './MemberManagementPanel';
 import { OwnerDashboard } from './OwnerDashboard';
 import { RecordsCsvPanel } from './RecordsCsvPanel';
 import { TerminalDevicePanel } from './TerminalDevicePanel';
+import { TerminalSessionSync } from './TerminalSessionSync';
 
 export type ManageSubTab = 'dashboard' | 'members' | 'records' | 'devtools';
 
@@ -100,6 +101,8 @@ export function ClassManageView({ onBackHome, onOneTapQr }: ClassManageViewProps
           {launchingQr ? '起動中...' : isReceiving ? 'QR表示を開く' : 'QR受付を開始'}
         </button>
       </div>
+
+      <TerminalSessionSync groupId={activeGroup.groupId} browserReceiving={isReceiving} />
 
       {/* Single-Line Segmented Tabs */}
       <div

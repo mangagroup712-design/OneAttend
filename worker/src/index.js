@@ -493,6 +493,7 @@ function sessionPayload(groupId, session) {
     activeToken: str(d.activeToken),
     qrPayload: encodeQrPayload(groupId, session.id, str(d.activeToken)),
     createdAtMs: num(d.createdAt),
+    startedByDeviceId: str(d.startedByDeviceId),
   };
 }
 
@@ -710,6 +711,58 @@ export async function handleRequest(request, env, ctx) {
       return reply(200, { ok: true });
     }
 
+    // --- Active session sync / force close (web admin) ---
+    if (request.method === 'GET' && path === '/api/terminal/active-session') {
+      if (!client.configured) return notConfigured();
+      const user = await requireOwner();
+      if (!user) return unauthorized();
+      const groupId = String(url.searchParams.get('groupId') ?? '').trim();
+      const group = await manageableGroup(groupId, user.uid);
+      if (!group) return reply(404, { ok: false, error: 'group_not_found' });
+      const active = await findActiveSession(client, groupId, str(group.data.ownerId));
+      if (!active) return reply(200, { ok: true, session: null, serverNowMs: Date.now() });
+      const session = await rotateIfDue(client, active);
+      const records = await client.queryEq(
+        `groups/${groupId}`, 'attendance', 'sessionId', session.id, 1000,
+      );
+      let present = 0;
+      let late = 0;
+      for (const record of records) {
+        if (record.data.status === 'present') present += 1;
+        else if (record.data.status === 'late') late += 1;
+      }
+      return reply(200, {
+        ok: true,
+        serverNowMs: Date.now(),
+        session: sessionPayload(groupId, session),
+        summary: { present, late, total: records.length },
+      });
+    }
+
+    if (request.method === 'POST' && path === '/api/terminal/active-session/close') {
+      if (!client.configured) return notConfigured();
+      const user = await requireOwner();
+      if (!user) return unauthorized();
+      const body = await readJsonBody(request);
+      const groupId = str(body.groupId).trim();
+      const group = await manageableGroup(groupId, user.uid);
+      if (!group) return reply(404, { ok: false, error: 'group_not_found' });
+      const active = await findActiveSession(client, groupId, str(group.data.ownerId));
+      if (!active) return reply(200, { ok: true, closed: false });
+      await client.patchDoc(active.path, { status: 'closed', updatedAt: new Date() });
+      const deviceId = str(active.data.startedByDeviceId);
+      if (deviceId && ID_PATTERN.test(deviceId)) {
+        const deviceDoc = await client.getDoc(`terminalDevices/${deviceId}`);
+        if (deviceDoc && num(deviceDoc.data.revokedAt) === 0) {
+          await client.patchDoc(deviceDoc.path, {
+            status: 'revoked',
+            revokedAt: new Date(),
+          });
+        }
+      }
+      return reply(200, { ok: true, closed: true });
+    }
+
     // --- Pairing (terminal side, no Google credentials involved) ---
     if (request.method === 'POST' && path === '/api/terminal/pair') {
       if (!client.configured) return notConfigured();
@@ -844,6 +897,7 @@ export async function handleRequest(request, env, ctx) {
         tokenExpiresAt: new Date(now + (ROTATION_SECONDS + TOKEN_GRACE_SECONDS) * 1000),
         rotationSeconds: ROTATION_SECONDS,
         lateAfterMs,
+        startedByDeviceId: device.deviceId,
         requireLocation: false,
         locationLat: 35.0,
         locationLng: 139.0,

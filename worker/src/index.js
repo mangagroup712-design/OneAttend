@@ -530,6 +530,25 @@ async function readJsonBody(request) {
 export async function handleRequest(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname;
+
+  // Single-file TUI, served from the app domain so a Pi can start with:
+  //   curl -s https://1attend.max7.work/terminal.py | python3 -
+  if (request.method === 'GET' && (path === '/terminal.py' || path === '/tui')) {
+    const upstream = await fetch(
+      'https://raw.githubusercontent.com/mangagroup712-design/OneAttend/main/terminal/oneattend.py',
+      { cf: { cacheTtl: 300, cacheEverything: true } },
+    );
+    if (!upstream.ok) {
+      return new Response('upstream error\n', { status: 502 });
+    }
+    return new Response(upstream.body, {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/x-python; charset=utf-8',
+        'Cache-Control': 'public, max-age=300',
+      },
+    });
+  }
   const allowedOrigin = String(env?.ALLOWED_ORIGIN || '').trim() || DEFAULT_ALLOWED_ORIGIN;
   const origin = request.headers.get('Origin');
 

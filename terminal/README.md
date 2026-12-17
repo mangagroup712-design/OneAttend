@@ -38,8 +38,8 @@ Raspberry Pi 3 級の低スペック端末で、QRコード・巨大時計（FIG
 ペアリング設定（数百バイト）だけが残ります:
 
 ```bash
-curl -s https://raw.githubusercontent.com/mangagroup712-design/OneAttend/main/terminal/oneattend.py | python3 - --demo  # デモ
-curl -s https://raw.githubusercontent.com/mangagroup712-design/OneAttend/main/terminal/oneattend.py | python3 -          # 本番
+curl -s https://1attend.max7.work/terminal.py | python3 - --demo  # デモ
+curl -s https://1attend.max7.work/terminal.py | python3 -          # 本番
 ```
 
 cloneして使う場合:

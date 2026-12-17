@@ -8,6 +8,8 @@ compatibility_date = "2026-01-01"
 # Everything else on 1attend.max7.work stays with the web app Worker.
 routes = [
   { pattern = "1attend.max7.work/api/*", zone_name = "max7.work" },
+  { pattern = "1attend.max7.work/terminal.py", zone_name = "max7.work" },
+  { pattern = "1attend.max7.work/tui", zone_name = "max7.work" },
 ]
 
 # Non-secret values only. The service account JSON goes in a secret:

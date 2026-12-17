@@ -280,6 +280,95 @@ def addstr_center(win, y: int, x: int, width: int, text: str, attr: int = 0) -> 
     addstr(win, y, start, text, attr, max_width=width)
 
 
+
+# Startup logo (FIGlet bigmono12, same style as the clock; smmono12 fallback)
+LOGO_BIG = (
+    '  ░████░                         ▒██▒                                                  ██',
+    '  ██████                         ▓██▓      ██        ██                                ██',
+    ' ▒██  ██▒                        ████      ██        ██                                ██',
+    ' ██▒  ▒██  ██░████    ░████▒     ████    ███████   ███████    ░████▒   ██░████    ▒███░██',
+    ' ██    ██  ███████▓  ░██████▒   ▒█▓▓█▒   ███████   ███████   ░██████▒  ███████▓  ▒███████',
+    ' ██    ██  ███  ▒██  ██▒  ▒██   ▓█▒▒█▓     ██        ██      ██▒  ▒██  ███  ▒██  ███  ███',
+    ' ██    ██  ██    ██  ████████   ██  ██     ██        ██      ████████  ██    ██  ██░  ░██',
+    ' ██    ██  ██    ██  ████████   ██████     ██        ██      ████████  ██    ██  ██    ██',
+    ' ██▒  ▒██  ██    ██  ██        ░██████░    ██        ██      ██        ██    ██  ██░  ░██',
+    ' ▒██  ██▒  ██    ██  ███░  ▒█  ▒██  ██▒    ██░       ██░     ███░  ▒█  ██    ██  ███  ███',
+    '  ██████   ██    ██  ░███████  ███  ███    █████     █████   ░███████  ██    ██  ▒███████',
+    '  ░████░   ██    ██   ░█████▒  ██▒  ▒██    ░████     ░████    ░█████▒  ██    ██   ▒███░██',
+)
+LOGO_SMALL = (
+    ' ▗▄▖             ▄                         ▗▖',
+    ' █▀█            ▐█▌  ▐▌   ▐▌               ▐▌',
+    '▐▌ ▐▌▐▙██▖ ▟█▙  ▐█▌ ▐███ ▐███  ▟█▙ ▐▙██▖ ▟█▟▌',
+    '▐▌ ▐▌▐▛ ▐▌▐▙▄▟▌ █ █  ▐▌   ▐▌  ▐▙▄▟▌▐▛ ▐▌▐▛ ▜▌',
+    '▐▌ ▐▌▐▌ ▐▌▐▛▀▀▘ ███  ▐▌   ▐▌  ▐▛▀▀▘▐▌ ▐▌▐▌ ▐▌',
+    ' █▄█ ▐▌ ▐▌▝█▄▄▌▗█ █▖ ▐▙▄  ▐▙▄ ▝█▄▄▌▐▌ ▐▌▝█▄█▌',
+    ' ▝▀▘ ▝▘ ▝▘ ▝▀▀ ▝▘ ▝▘  ▀▀   ▀▀  ▝▀▀ ▝▘ ▝▘ ▝▀▝▘',
+)
+
+
+def splash_screen(win) -> None:
+    win.clear()
+    height, width = win.getmaxyx()
+    logo = LOGO_BIG if width >= 93 and height >= 16 else LOGO_SMALL
+    top = max(0, (height - len(logo)) // 2 - 1)
+    for i, line in enumerate(logo):
+        addstr_center(win, top + i, 0, width, line,
+                      curses.color_pair(C_CLOCK) | curses.A_BOLD)
+    addstr_center(win, top + len(logo) + 1, 0, width, "ターミナル端末",
+                  curses.color_pair(C_MUTED))
+    win.refresh()
+    win.timeout(1400)
+    win.getch()
+    win.timeout(-1)
+
+
+def diag_screen(win) -> None:
+    """Draw Japanese text several ways to find one that is not truncated."""
+    win.clear()
+    height, width = win.getmaxyx()
+    test = "グループを選択してください（↑↓ / Enter）"
+    lines = [
+        f"size={width}x{height} locale={locale.setlocale(locale.LC_ALL)}",
+        f"encoding={locale.getpreferredencoding(False)} addwstr={hasattr(win, 'addwstr')}",
+        "A whole: " + test,
+    ]
+    for i, line in enumerate(lines):
+        try:
+            win.addstr(1 + i * 2, 2, line)
+        except curses.error:
+            pass
+    padded = "".join(ch + (" " if unicodedata.east_asian_width(ch) in "WF" else "") for ch in test)
+    try:
+        win.addstr(7, 2, "B padded: " + padded)
+    except curses.error:
+        pass
+    if hasattr(win, "addwstr"):
+        try:
+            win.addwstr(9, 2, "C addwstr: " + test)
+        except Exception:
+            pass
+    col = 2
+    try:
+        win.addstr(11, col, "D perchar: ")
+    except curses.error:
+        pass
+    col += 11
+    for ch in test:
+        try:
+            win.addstr(11, col, ch)
+        except curses.error:
+            pass
+        col += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+    try:
+        win.addstr(13, 2, "E bytes utf8: ".encode() + test.encode("utf-8"))
+    except Exception:
+        pass
+    win.refresh()
+    win.timeout(-1)
+    win.getch()
+
+
 def text_input(win, title: str, prompt: str, initial: str = "", hint: str = "") -> str | None:
     """Simple single-line input. Returns None on Esc."""
     curses.curs_set(1)
@@ -667,6 +756,10 @@ def pair_flow(win, client: ApiClient, config: dict, config_path: str) -> bool:
 def app(win, args: argparse.Namespace) -> int:
     init_colors()
     curses.curs_set(0)
+    if args.diag:
+        diag_screen(win)
+        return 0
+    splash_screen(win)
     if args.demo:
         kiosk_loop(win, None, {"groupId": "grp_demo"}, demo=True)
         return 0
@@ -750,6 +843,7 @@ def app(win, args: argparse.Namespace) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description="OneAttend terminal kiosk")
     parser.add_argument("--demo", action="store_true", help="dummy data, no server")
+    parser.add_argument("--diag", action="store_true", help="Japanese rendering diagnostic")
     parser.add_argument("--server", default=None, help=f"server URL (default {DEFAULT_SERVER})")
     parser.add_argument("--config", default=None, help="config file path")
     args = parser.parse_args()

@@ -21,6 +21,7 @@ import argparse
 import curses
 import json
 import os
+import platform
 import sys
 import time
 import unicodedata
@@ -621,7 +622,7 @@ def kiosk_loop(win, client: ApiClient | None, group: dict, demo: bool = False) -
 
 
 def pair_flow(win, client: ApiClient, config: dict, config_path: str) -> bool:
-    device_name = str(config.get("deviceName") or os.uname().nodename or "ターミナル端末")
+    device_name = str(config.get("deviceName") or platform.node() or "ターミナル端末")
     while True:
         code = text_input(
             win, "OneAttend ターミナル",

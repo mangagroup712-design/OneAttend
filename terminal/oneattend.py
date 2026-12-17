@@ -1046,11 +1046,13 @@ def main() -> int:
         pass
     if not sys.stdin.isatty():
         # curl ... | python3 - : stdin is the script; take keys from tty.
-        try:
-            tty = os.open("/dev/tty", os.O_RDONLY)
-            os.dup2(tty, 0)
-        except OSError:
-            pass
+        for tty_path in ("/dev/tty", "CONIN$"):
+            try:
+                tty = os.open(tty_path, os.O_RDONLY)
+                os.dup2(tty, 0)
+                break
+            except OSError:
+                continue
     try:
         return curses.wrapper(app, args)
     except KeyboardInterrupt:

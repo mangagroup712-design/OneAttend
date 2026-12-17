@@ -268,16 +268,13 @@ def addstr(win, y: int, x: int, text: str, attr: int = 0, max_width: int | None 
         avail = min(avail, max_width)
     if avail <= 0:
         return
-    # windows-curses truncates wide-character strings when the attribute
-    # is passed to addstr; attron/attroff around a plain addstr works.
+    # windows-curses truncates wide-character strings drawn while an
+    # attribute is active; draw plain first, then apply attr with chgat.
+    clipped = clip_width(text, avail)
     try:
+        win.addstr(y, x, clipped)
         if attr:
-            win.attron(attr)
-        try:
-            win.addstr(y, x, clip_width(text, avail))
-        finally:
-            if attr:
-                win.attroff(attr)
+            win.chgat(y, x, display_width(clipped), attr)
     except curses.error:
         pass
 

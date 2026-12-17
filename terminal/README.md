@@ -41,6 +41,15 @@ python3 terminal/oneattend_tui.py --demo   # まずデモ表示で確認
 python3 terminal/oneattend_tui.py          # 本番（初回はペアリング）
 ```
 
+ターミナルAPIをCloudflare Workersに置いている場合は、初回起動時に
+`--server` でWorkersのURLを指定してください。ペアリング成功時に
+設定ファイルへ保存され、次回以降は指定不要です（デプロイ手順は
+`../worker/README.md`）。
+
+```bash
+python3 terminal/oneattend_tui.py --server https://oneattend-terminal-api.<アカウント名>.workers.dev
+```
+
 ### 画面サイズと日本語表示
 
 - 推奨: 170列 × 48行（1920×1080でフォントサイズ約11px相当）。

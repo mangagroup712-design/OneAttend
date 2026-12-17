@@ -1,0 +1,13 @@
+# OneAttend terminal API (Cloudflare Workers, free plan / no billing)
+name = "oneattend-terminal-api"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+
+# Non-secret values only. The service account JSON goes in a secret:
+#   wrangler secret put FIREBASE_SERVICE_ACCOUNT_JSON
+[vars]
+FIRESTORE_DATABASE_ID = "ai-studio-255ee2da-c27f-4906-89d3-c2192201d8de"
+# Public Firebase client key (same value as firebase-applet-config.json).
+# Used only to verify Firebase ID tokens; it is not a secret.
+FIREBASE_WEB_API_KEY = "AIzaSyDSSNyGJyqNXpbMmazVfAiFBiw4AyMWb9Y"
+ALLOWED_ORIGIN = "https://1attend.max7.work"

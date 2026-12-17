@@ -364,6 +364,15 @@ def diag_screen(win) -> None:
         win.addstr(13, 2, "E bytes utf8: ".encode() + test.encode("utf-8"))
     except Exception:
         pass
+    addstr_center(win, 15, 0, width, "F center: " + test)
+    start = (width - display_width(test)) // 2
+    try:
+        win.addstr(17, start, "G rawcenter: " + test)
+        win.addstr(19, 2, f"start={start} dispw={display_width(test)} len={len(test)}")
+    except curses.error:
+        pass
+    addstr_center(win, 21, 0, width, "OneAttend ターミナル")
+    addstr_center(win, 23, 0, width, "q: 終了")
     win.refresh()
     win.timeout(-1)
     win.getch()

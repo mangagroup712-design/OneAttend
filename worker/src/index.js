@@ -580,11 +580,15 @@ export async function handleRequest(request, env, ctx) {
     return user; // null -> caller returns unauthorized()
   };
 
-  const requireDevice = async () => {
+  const requireDevice = async (allowPending = false) => {
     const parsed = parseDeviceToken(request.headers.get('Authorization') || undefined);
     if (!parsed) return null;
     const doc = await client.getDoc(`terminalDevices/${parsed.deviceId}`);
     if (!doc || num(doc.data.revokedAt) > 0) return null;
+    // Devices paired before approval existed have no status: treat as approved.
+    const status = str(doc.data.status) || 'approved';
+    if (status === 'pending' && !allowPending) return null;
+    if (status !== 'pending' && status !== 'approved') return null;
     const expected = str(doc.data.tokenHash);
     const actual = await sha256Hex(parsed.secret);
     if (!timingSafeEqualStr(expected, actual)) return null;
@@ -596,6 +600,8 @@ export async function handleRequest(request, env, ctx) {
     }
     return {
       deviceId: doc.id,
+      status,
+      path: doc.path,
       ownerUid: str(doc.data.ownerUid),
       ownerEmail: str(doc.data.ownerEmail),
       name: str(doc.data.name),
@@ -662,6 +668,7 @@ export async function handleRequest(request, env, ctx) {
           createdAtMs: num(doc.data.createdAt),
           lastSeenAtMs: num(doc.data.lastSeenAt),
           revokedAtMs: num(doc.data.revokedAt),
+          status: str(doc.data.status) || 'approved',
         }))
         .sort((a, b) => b.createdAtMs - a.createdAtMs);
       return reply(200, { ok: true, devices: list });
@@ -683,6 +690,23 @@ export async function handleRequest(request, env, ctx) {
       if (num(doc.data.revokedAt) === 0) {
         await client.patchDoc(doc.path, { revokedAt: new Date() });
       }
+      return reply(200, { ok: true });
+    }
+
+    const approveMatch = path.match(/^\/api\/terminal\/devices\/([^/]+)\/approve$/);
+    if (request.method === 'POST' && approveMatch) {
+      if (!client.configured) return notConfigured();
+      const user = await requireOwner();
+      if (!user) return unauthorized();
+      const deviceId = decodeURIComponent(approveMatch[1]);
+      if (!ID_PATTERN.test(deviceId)) {
+        return reply(400, { ok: false, error: 'invalid_device' });
+      }
+      const doc = await client.getDoc(`terminalDevices/${deviceId}`);
+      if (!doc || str(doc.data.ownerUid) !== user.uid || num(doc.data.revokedAt) > 0) {
+        return reply(404, { ok: false, error: 'device_not_found' });
+      }
+      await client.patchDoc(doc.path, { status: 'approved', approvedAt: new Date() });
       return reply(200, { ok: true });
     }
 
@@ -726,6 +750,8 @@ export async function handleRequest(request, env, ctx) {
         ownerEmail: str(match.data.ownerEmail),
         name: deviceName,
         tokenHash: await sha256Hex(secret),
+        status: 'pending',
+        approvedAt: 0,
         createdAt: new Date(now),
         lastSeenAt: new Date(now),
         revokedAt: 0,
@@ -734,8 +760,16 @@ export async function handleRequest(request, env, ctx) {
         ok: true,
         deviceId,
         deviceToken: `${deviceId}.${secret}`,
+        status: 'pending',
         ownerEmail: str(match.data.ownerEmail),
       });
+    }
+
+    if (request.method === 'GET' && path === '/api/terminal/pair/status') {
+      if (!client.configured) return notConfigured();
+      const device = await requireDevice(true);
+      if (!device) return unauthorized();
+      return reply(200, { ok: true, status: device.status, serverNowMs: Date.now() });
     }
 
     // --- Device-authenticated kiosk API ---
@@ -936,7 +970,12 @@ export async function handleRequest(request, env, ctx) {
       if (str(session.data.status) !== 'closed') {
         await client.patchDoc(session.path, { status: 'closed', updatedAt: new Date() });
       }
-      return reply(200, { ok: true, serverNowMs: Date.now() });
+      // One approval = one reception: closing revokes the device token.
+      await client.patchDoc(device.path, {
+        status: 'revoked',
+        revokedAt: new Date(),
+      });
+      return reply(200, { ok: true, deviceRevoked: true, serverNowMs: Date.now() });
     }
 
     return reply(404, { ok: false, error: 'not_found' });

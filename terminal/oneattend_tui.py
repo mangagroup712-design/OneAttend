@@ -21,6 +21,7 @@ import argparse
 import curses
 import json
 import locale
+import math
 import os
 import platform
 import sys
@@ -205,6 +206,9 @@ class ApiClient:
             "POST", "/api/terminal/pair", {"code": code, "deviceName": device_name}
         )
 
+    def pair_status(self) -> dict:
+        return self.request("GET", "/api/terminal/pair/status")
+
     def groups(self) -> dict:
         return self.request("GET", "/api/terminal/groups")
 
@@ -326,6 +330,55 @@ def splash_screen(win) -> None:
     win.timeout(1400)
     win.getch()
     win.timeout(-1)
+
+
+def waiting_approval_screen(win, client: ApiClient) -> bool:
+    """Pulsing logo while waiting for browser approval. True if approved."""
+    win.timeout(100)
+    start = time.monotonic()
+    last_poll = 0.0
+    try:
+        while True:
+            now = time.monotonic()
+            if now - last_poll >= 2.0:
+                last_poll = now
+                try:
+                    status = str(client.pair_status().get("status", ""))
+                except ApiError as err:
+                    if err.status == 401:
+                        return False
+                    status = "pending"
+                if status == "approved":
+                    return True
+                if status not in ("pending", ""):
+                    return False
+            # Breathing brightness: dim -> normal -> bold, sine cycle ~2.8s.
+            level = (math.sin((now - start) * 2.2) + 1) / 2
+            if level < 0.33:
+                attr = curses.color_pair(C_CLOCK) | curses.A_DIM
+            elif level < 0.72:
+                attr = curses.color_pair(C_CLOCK)
+            else:
+                attr = curses.color_pair(C_CLOCK) | curses.A_BOLD
+            win.erase()
+            height, width = win.getmaxyx()
+            logo = LOGO_BIG if width >= 93 and height >= 16 else LOGO_SMALL
+            top = max(0, (height - len(logo)) // 2 - 2)
+            for i, line in enumerate(logo):
+                addstr_center(win, top + i, 0, width, line, attr)
+            dots = "." * (1 + int(now - start) % 3)
+            addstr_center(win, top + len(logo) + 1, 0, width,
+                          f"ブラウザで承認してください{dots}",
+                          curses.color_pair(C_MUTED))
+            addstr_center(win, top + len(logo) + 2, 0, width,
+                          "管理画面「開発者ツール」タブの承認ボタン / q: 中止",
+                          curses.color_pair(C_MUTED) | curses.A_DIM)
+            win.refresh()
+            key = win.getch()
+            if key in (ord("q"), 27):
+                return False
+    finally:
+        win.timeout(-1)
 
 
 def diag_screen(win) -> None:
@@ -769,10 +822,16 @@ def pair_flow(win, client: ApiClient, config: dict, config_path: str) -> bool:
         config["deviceName"] = device_name
         config["serverUrl"] = client.server_url
         save_config(config_path, config)
-        message_screen(win, "ペアリング完了", [
-            f"{result.get('ownerEmail', '')} の端末として登録しました。",
+        if waiting_approval_screen(win, client):
+            return True
+        client.device_token = None
+        config.pop("deviceToken", None)
+        save_config(config_path, config)
+        message_screen(win, "承認されませんでした", [
+            "ブラウザで承認されなかったため、操作できません。",
+            "もう一度ペアリングコードを発行してください。",
         ])
-        return True
+        continue
 
 
 def app(win, args: argparse.Namespace) -> int:
@@ -795,6 +854,23 @@ def app(win, args: argparse.Namespace) -> int:
         if not client.device_token:
             if not pair_flow(win, client, config, config_path):
                 return 0
+        else:
+            # Existing token may still be waiting for browser approval.
+            try:
+                status = str(client.pair_status().get("status", "approved"))
+            except ApiError as err:
+                status = "revoked" if err.status == 401 else "approved"
+            if status == "pending":
+                if not waiting_approval_screen(win, client):
+                    client.device_token = None
+                    config.pop("deviceToken", None)
+                    save_config(config_path, config)
+                    continue
+            elif status != "approved":
+                client.device_token = None
+                config.pop("deviceToken", None)
+                save_config(config_path, config)
+                continue
         try:
             groups_data = client.groups()
         except ApiError as err:
@@ -827,7 +903,7 @@ def app(win, args: argparse.Namespace) -> int:
         )
         if resumed is not None:
             result = kiosk_loop(win, client, resumed)
-            if result == "reauth":
+            if result in ("reauth", "closed"):
                 client.device_token = None
                 config.pop("deviceToken", None)
                 save_config(config_path, config)
@@ -855,11 +931,17 @@ def app(win, args: argparse.Namespace) -> int:
                 message_screen(win, "開始エラー", [f"セッションを開始できません: {err.error}"])
                 continue
         result = kiosk_loop(win, client, group)
-        if result == "reauth":
+        if result in ("reauth", "closed"):
+            # Closing a reception revokes the device token server-side.
             client.device_token = None
             config.pop("deviceToken", None)
             save_config(config_path, config)
-        # 'closed' / 'groups' loop back to group selection with fresh state.
+            if result == "closed":
+                message_screen(win, "受付終了", [
+                    "端末トークンは失効しました。",
+                    "次回はペアリングとブラウザ承認が必要です。",
+                ])
+        # 'groups' loops back to group selection with fresh state.
 
 
 def main() -> int:

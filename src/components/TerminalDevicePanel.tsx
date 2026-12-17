@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { KeyRound, MonitorSmartphone, RefreshCw, TerminalSquare, Trash2 } from 'lucide-react';
+import { CheckCircle2, KeyRound, MonitorSmartphone, RefreshCw, TerminalSquare, Trash2 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { formatTimestampJa } from '../utils/attendanceLogic';
 
@@ -9,6 +9,7 @@ interface TerminalDevice {
   createdAtMs: number;
   lastSeenAtMs: number;
   revokedAtMs: number;
+  status: 'pending' | 'approved' | 'revoked';
 }
 
 type PanelState = 'loading' | 'ready' | 'not_configured' | 'error';
@@ -47,6 +48,7 @@ export function TerminalDevicePanel() {
   const [secondsLeft, setSecondsLeft] = useState(0);
   const [issuing, setIssuing] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const timerRef = useRef<number | null>(null);
 
@@ -67,6 +69,13 @@ export function TerminalDevicePanel() {
   useEffect(() => {
     void loadDevices();
   }, [loadDevices]);
+
+  const hasPending = devices.some((d) => d.revokedAtMs === 0 && d.status === 'pending');
+  useEffect(() => {
+    if (!hasPending && !pairingCode) return;
+    const id = window.setInterval(() => void loadDevices(), 3000);
+    return () => window.clearInterval(id);
+  }, [hasPending, pairingCode, loadDevices]);
 
   useEffect(() => {
     if (!pairingCode) return;
@@ -125,6 +134,22 @@ export function TerminalDevicePanel() {
     }
   };
 
+  const approve = async (device: TerminalDevice) => {
+    setApprovingId(device.deviceId);
+    setMessage(null);
+    try {
+      await terminalApi(`/api/terminal/devices/${device.deviceId}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      await loadDevices();
+    } catch {
+      setMessage('端末の承認に失敗しました。');
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
   const activeDevices = devices.filter((d) => d.revokedAtMs === 0);
 
   return (
@@ -136,7 +161,7 @@ export function TerminalDevicePanel() {
             ターミナル端末（Raspberry Pi等）
           </h3>
           <p className="text-xs text-[color:var(--moss)] mt-0.5">
-            部室の低スペック端末でQRと時計だけを表示できます。Googleアカウント情報は端末に置きません。
+            部室の低スペック端末でQRと時計だけを表示できます。ペアリング後にここで承認するまで端末は操作できず、受付を閉じると端末トークンは失効します。
           </p>
         </div>
         {state === 'ready' && (
@@ -209,8 +234,23 @@ export function TerminalDevicePanel() {
                   <div className="text-xs text-[color:var(--moss)] mt-0.5 tabular-nums">
                     登録 {formatTimestampJa(device.createdAtMs)}
                     {device.lastSeenAtMs > 0 && <> ・ 最終接続 {formatTimestampJa(device.lastSeenAtMs)}</>}
+                    {device.status === 'pending' && (
+                      <span className="ml-2 font-semibold text-[color:var(--error)]">承認待ち</span>
+                    )}
                   </div>
                 </div>
+                <div className="flex items-center gap-2">
+                {device.status === 'pending' && (
+                  <button
+                    type="button"
+                    onClick={() => void approve(device)}
+                    disabled={approvingId === device.deviceId}
+                    className="oa-btn-primary inline-flex items-center gap-1.5 px-3 py-1.5 text-xs whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    {approvingId === device.deviceId ? '承認中…' : '承認する'}
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => void revoke(device)}
@@ -220,6 +260,7 @@ export function TerminalDevicePanel() {
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                   {revokingId === device.deviceId ? '失効中…' : '失効する'}
                 </button>
+                </div>
               </li>
             ))}
           </ul>

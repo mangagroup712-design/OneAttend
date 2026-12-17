@@ -34,12 +34,25 @@ Raspberry Pi 3 級の低スペック端末で、QRコード・巨大時計（FIG
 必要なもの: Python 3.10+ のみ（標準ライブラリ＋同梱のQRエンコーダ）。
 追加パッケージは不要です。
 
+ストレージを使わない1行起動（推奨）。何もダウンロード・保存されず、
+ペアリング設定（数百バイト）だけが残ります:
+
+```bash
+curl -s https://raw.githubusercontent.com/mangagroup712-design/OneAttend/main/terminal/oneattend.py | python3 - --demo  # デモ
+curl -s https://raw.githubusercontent.com/mangagroup712-design/OneAttend/main/terminal/oneattend.py | python3 -          # 本番
+```
+
+cloneして使う場合:
+
 ```bash
 git clone https://github.com/mangagroup712-design/OneAttend.git
 cd OneAttend
 python3 terminal/oneattend_tui.py --demo   # まずデモ表示で確認
 python3 terminal/oneattend_tui.py          # 本番（初回はペアリング）
 ```
+
+`oneattend.py` は `build_single.py` で生成する単一ファイル版です。
+TUIを変更したら `python3 terminal/build_single.py` で再生成してください。
 
 ターミナルAPIをCloudflare Workersに置いている場合は、初回起動時に
 `--server` でWorkersのURLを指定してください。ペアリング成功時に

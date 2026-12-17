@@ -875,6 +875,13 @@ def main() -> int:
         locale.setlocale(locale.LC_ALL, "")
     except locale.Error:
         pass
+    if not sys.stdin.isatty():
+        # curl ... | python3 - : stdin is the script; take keys from tty.
+        try:
+            tty = os.open("/dev/tty", os.O_RDONLY)
+            os.dup2(tty, 0)
+        except OSError:
+            pass
     try:
         return curses.wrapper(app, args)
     except KeyboardInterrupt:

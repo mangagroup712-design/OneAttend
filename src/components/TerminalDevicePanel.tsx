@@ -13,11 +13,12 @@ interface TerminalDevice {
 
 type PanelState = 'loading' | 'ready' | 'not_configured' | 'error';
 
-// Terminal API base URL. Empty (default) = same origin (Express server).
-// Set VITE_TERMINAL_API_URL to the Cloudflare Workers URL
-// (e.g. https://oneattend-terminal-api.<account>.workers.dev) when the
-// terminal API runs on Workers instead of the app server.
-const TERMINAL_API_BASE = String(import.meta.env.VITE_TERMINAL_API_URL ?? '').replace(/\/+$/, '');
+// Terminal API base URL. The terminal API runs on Cloudflare Workers
+// (no-billing deployment), so default to that Worker.
+// Override with VITE_TERMINAL_API_URL if the Worker URL changes.
+const TERMINAL_API_BASE = String(
+  import.meta.env.VITE_TERMINAL_API_URL ?? 'https://oneattend-terminal-api.mg7.workers.dev',
+).replace(/\/+$/, '');
 
 async function terminalApi<T>(path: string, init?: RequestInit): Promise<T> {
   const user = auth.currentUser;

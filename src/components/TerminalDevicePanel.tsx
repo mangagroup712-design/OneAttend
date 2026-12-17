@@ -17,7 +17,7 @@ type PanelState = 'loading' | 'ready' | 'not_configured' | 'error';
 // (no-billing deployment), so default to that Worker.
 // Override with VITE_TERMINAL_API_URL if the Worker URL changes.
 const TERMINAL_API_BASE = String(
-  import.meta.env.VITE_TERMINAL_API_URL ?? 'https://oneattend-terminal-api.mg7.workers.dev',
+  import.meta.env.VITE_TERMINAL_API_URL ?? 'https://1attend.max7.work',
 ).replace(/\/+$/, '');
 
 async function terminalApi<T>(path: string, init?: RequestInit): Promise<T> {

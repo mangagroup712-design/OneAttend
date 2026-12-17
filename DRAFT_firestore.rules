@@ -43,6 +43,15 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/groups/$(groupId)) &&
         groupDoc(groupId).data.ownerId == request.auth.uid;
     }
+    function isGroupSubOwner(groupId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/groups/$(groupId)) &&
+        'subOwnerIds' in groupDoc(groupId).data &&
+        request.auth.uid in groupDoc(groupId).data.subOwnerIds;
+    }
+    function isGroupOwnerOrSubOwner(groupId) {
+      return isGroupOwner(groupId) || isGroupSubOwner(groupId);
+    }
     function isGroupMember(groupId) {
       return isVerifiedUser() && (
         exists(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid)) ||
@@ -67,8 +76,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'groupId', 'name', 'description', 'ownerId', 'ownerEmail',
-          'ownerName', 'memberCount', 'totalSessions', 'createdAt', 'updatedAt'
+          'ownerName', 'subOwnerIds', 'memberCount', 'totalSessions', 'createdAt', 'updatedAt'
         ]) &&
+        (!('subOwnerIds' in data) || (data.subOwnerIds is list && data.subOwnerIds.size() <= 20)) &&
         data.groupId == groupId &&
         isValidId(data.groupId) &&
         data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
@@ -99,7 +109,7 @@ service cloud.firestore {
         isValidEmail(data.email) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
         data.label is string && data.label.size() <= 60 &&
-        data.role in ['owner', 'member'] &&
+        data.role in ['owner', 'sub_owner', 'member'] &&
         isValidId(data.inviteId) &&
         (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500 && (data.photoURL == '' || data.photoURL.matches('^https://.*')))) &&
         data.joinedAt is timestamp &&
@@ -279,7 +289,10 @@ service cloud.firestore {
     // Groups
     match /groups/{groupId} {
       allow get: if isValidId(groupId) && isGroupMember(groupId);
-      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && (
+        resource.data.ownerId == request.auth.uid ||
+        ('subOwnerIds' in resource.data && request.auth.uid in resource.data.subOwnerIds)
+      );
 
       allow create: if isVerifiedUser() &&
         isValidId(groupId) &&
@@ -288,6 +301,7 @@ service cloud.firestore {
         incoming().ownerEmail.lower() == userEmailLower() &&
         incoming().memberCount == 1 &&
         incoming().totalSessions == 0 &&
+        (!('subOwnerIds' in incoming()) || incoming().subOwnerIds.size() == 0) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(request.auth.uid));
@@ -305,6 +319,27 @@ service cloud.firestore {
             incoming().ownerId == existing().ownerId &&
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'memberCount', 'totalSessions', 'updatedAt'])
           ) ||
+          // Action 1b: Owner edits sub-owners (member role is synced in the same batch)
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['subOwnerIds', 'updatedAt'])
+          ) ||
+          // Action 1c: Owner or sub-owner updates counters only
+          // (member join/leave, session start). Ownership fields are frozen.
+          (
+            isGroupOwnerOrSubOwner(groupId) &&
+            incoming().ownerId == existing().ownerId &&
+            (!('subOwnerIds' in existing()) || incoming().subOwnerIds == existing().subOwnerIds) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'totalSessions', 'updatedAt'])
+          ) ||
+          // Action 1d: Owner removes a member who is a sub-owner
+          // (counter + subOwnerIds cleanup in one batch)
+          (
+            existing().ownerId == request.auth.uid &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberCount', 'subOwnerIds', 'updatedAt'])
+          ) ||
           // Action 2: Owner transfers group ownership atomically to an existing verified member
           (
             existing().ownerId == request.auth.uid &&
@@ -312,7 +347,9 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/groups/$(groupId)/members/$(incoming().ownerId)) &&
             getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(incoming().ownerId)).data.role == 'owner' &&
             getAfter(/databases/$(database)/documents/groups/$(groupId)/members/$(existing().ownerId)).data.role == 'member' &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerEmail', 'ownerName', 'updatedAt'])
+            (!('subOwnerIds' in incoming()) || !(incoming().ownerId in incoming().subOwnerIds)) &&
+            (!('subOwnerIds' in incoming()) || !(existing().ownerId in incoming().subOwnerIds)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'ownerEmail', 'ownerName', 'subOwnerIds', 'updatedAt'])
           ) ||
           // Action 3: Invited member increments memberCount atomically while joining
           (
@@ -330,11 +367,12 @@ service cloud.firestore {
       match /members/{memberId} {
         allow get: if isValidId(groupId) && isValidId(memberId) && isVerifiedUser() && (
           request.auth.uid == memberId ||
-          isGroupOwner(groupId)
+          isGroupOwnerOrSubOwner(groupId)
         );
         allow list: if isVerifiedUser() && (
           resource.data.groupOwnerId == request.auth.uid ||
-          resource.data.uid == request.auth.uid
+          resource.data.uid == request.auth.uid ||
+          isGroupOwnerOrSubOwner(groupId)
         );
 
         allow create: if isVerifiedUser() &&
@@ -394,9 +432,9 @@ service cloud.firestore {
           incoming().joinedAt == existing().joinedAt &&
           incoming().updatedAt == request.time &&
           (
-            // Action 1: Current owner updates label or syncs groupOwnerId
+            // Action 1: Owner/sub-owner updates label or syncs groupOwnerId
             (
-              isGroupOwner(groupId) &&
+              isGroupOwnerOrSubOwner(groupId) &&
               incoming().role == existing().role &&
               incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
               incoming().diff(existing()).affectedKeys().hasOnly(['label', 'groupOwnerId', 'updatedAt'])
@@ -413,7 +451,27 @@ service cloud.firestore {
               ) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['role', 'groupOwnerId', 'updatedAt'])
             ) ||
-            // Action 3: Member updates own displayName or photoURL
+            // Action 3: Owner adds/removes a sub-owner (role synced with
+            // groups/{groupId}.subOwnerIds in the same batch; owner only)
+            (
+              isGroupOwner(groupId) &&
+              memberId != request.auth.uid &&
+              incoming().groupOwnerId == existing().groupOwnerId &&
+              (
+                (
+                  incoming().role == 'sub_owner' &&
+                  existing().role == 'member' &&
+                  memberId in groupDocAfter(groupId).data.subOwnerIds
+                ) ||
+                (
+                  incoming().role == 'member' &&
+                  existing().role == 'sub_owner' &&
+                  !(memberId in groupDocAfter(groupId).data.subOwnerIds)
+                )
+              ) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+            ) ||
+            // Action 4: Member updates own displayName or photoURL
             (
               request.auth.uid == memberId &&
               incoming().role == existing().role &&
@@ -425,19 +483,24 @@ service cloud.firestore {
         allow delete: if isVerifiedUser() &&
           isValidId(groupId) &&
           isValidId(memberId) &&
-          isGroupOwner(groupId) &&
-          memberId != request.auth.uid;
+          isGroupOwnerOrSubOwner(groupId) &&
+          memberId != request.auth.uid &&
+          memberId != groupDoc(groupId).data.ownerId &&
+          (isGroupOwner(groupId) || existing().role != 'sub_owner');
       }
 
       // Owner-only secret invite codes
       match /inviteSecrets/{inviteId} {
-        allow get, list: if isVerifiedUser() && resource.data.groupOwnerId == request.auth.uid;
+        allow get, list: if isVerifiedUser() && (
+          resource.data.groupOwnerId == request.auth.uid ||
+          isGroupOwnerOrSubOwner(groupId)
+        );
         allow create: if isVerifiedUser() &&
           isValidId(groupId) &&
           isValidId(inviteId) &&
           isValidInviteSecret(incoming(), groupId, inviteId) &&
-          isGroupOwner(groupId) &&
-          incoming().groupOwnerId == request.auth.uid &&
+          isGroupOwnerOrSubOwner(groupId) &&
+          incoming().groupOwnerId == groupDoc(groupId).data.ownerId &&
           incoming().createdAt == request.time;
         allow update: if isVerifiedUser() &&
           isValidId(groupId) &&
@@ -451,20 +514,23 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
           incoming().diff(existing()).affectedKeys().hasOnly(['groupOwnerId']);
-        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidId(inviteId) && isGroupOwner(groupId);
+        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidId(inviteId) && isGroupOwnerOrSubOwner(groupId);
       }
 
       // Attendance Sessions
       match /sessions/{sessionId} {
         allow get: if isValidId(groupId) && isValidId(sessionId) && isGroupMember(groupId);
-        allow list: if isVerifiedUser() && resource.data.groupOwnerId == request.auth.uid;
+        allow list: if isVerifiedUser() && (
+          resource.data.groupOwnerId == request.auth.uid ||
+          isGroupOwnerOrSubOwner(groupId)
+        );
 
         allow create: if isVerifiedUser() &&
           isValidId(groupId) &&
           isValidId(sessionId) &&
           isValidSession(incoming(), groupId, sessionId) &&
-          isGroupOwner(groupId) &&
-          incoming().groupOwnerId == request.auth.uid &&
+          isGroupOwnerOrSubOwner(groupId) &&
+          incoming().groupOwnerId == groupDoc(groupId).data.ownerId &&
           incoming().createdAt == request.time &&
           incoming().updatedAt == request.time;
 
@@ -472,7 +538,7 @@ service cloud.firestore {
           isValidId(groupId) &&
           isValidId(sessionId) &&
           isValidSession(incoming(), groupId, sessionId) &&
-          isGroupOwner(groupId) &&
+          isGroupOwnerOrSubOwner(groupId) &&
           incoming().sessionId == existing().sessionId &&
           incoming().groupId == existing().groupId &&
           incoming().createdAt == existing().createdAt &&
@@ -493,13 +559,13 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidId(sessionId) && isGroupOwner(groupId);
+        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidId(sessionId) && isGroupOwnerOrSubOwner(groupId);
       }
 
       // Attendance Records
       match /attendance/{attendanceId} {
         allow get: if isValidId(groupId) && isValidAttendanceDocId(attendanceId) && isVerifiedUser() && (
-          isGroupOwner(groupId) ||
+          isGroupOwnerOrSubOwner(groupId) ||
           (
             isGroupMember(groupId) &&
             (
@@ -510,7 +576,8 @@ service cloud.firestore {
         );
         allow list: if isVerifiedUser() && (
           resource.data.groupOwnerId == request.auth.uid ||
-          resource.data.uid == request.auth.uid
+          resource.data.uid == request.auth.uid ||
+          isGroupOwnerOrSubOwner(groupId)
         );
 
         allow create: if isVerifiedUser() &&
@@ -539,9 +606,9 @@ service cloud.firestore {
                 )
               )
             ) ||
-            // Action 2: Owner manually logs attendance/absence/excused
+            // Action 2: Owner/sub-owner manually logs attendance/absence/excused
             (
-              isGroupOwner(groupId) &&
+              isGroupOwnerOrSubOwner(groupId) &&
               exists(/databases/$(database)/documents/groups/$(groupId)/members/$(incoming().uid)) &&
               incoming().method == 'owner_edit' &&
               incoming().scannedAt == request.time &&
@@ -560,9 +627,9 @@ service cloud.firestore {
           incoming().scannedAt == existing().scannedAt &&
           incoming().updatedAt == request.time &&
           (
-            // Action 1: Owner updates status/note or syncs groupOwnerId
+            // Action 1: Owner/sub-owner updates status/note or syncs groupOwnerId
             (
-              isGroupOwner(groupId) &&
+              isGroupOwnerOrSubOwner(groupId) &&
               incoming().groupOwnerId == groupDocAfter(groupId).data.ownerId &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'method', 'groupOwnerId', 'updatedAt'])
             ) ||
@@ -576,7 +643,7 @@ service cloud.firestore {
             )
           );
 
-        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidAttendanceDocId(attendanceId) && isGroupOwner(groupId);
+        allow delete: if isVerifiedUser() && isValidId(groupId) && isValidAttendanceDocId(attendanceId) && isGroupOwnerOrSubOwner(groupId);
       }
     }
 
@@ -584,18 +651,20 @@ service cloud.firestore {
     match /invites/{inviteId} {
       allow get: if isValidId(inviteId) && isVerifiedUser() && (
         resource.data.groupOwnerId == request.auth.uid ||
-        resource.data.email == userEmailLower()
+        resource.data.email == userEmailLower() ||
+        isGroupOwnerOrSubOwner(resource.data.groupId)
       );
       allow list: if isVerifiedUser() && (
         resource.data.groupOwnerId == request.auth.uid ||
-        resource.data.email == userEmailLower()
+        resource.data.email == userEmailLower() ||
+        isGroupOwnerOrSubOwner(resource.data.groupId)
       );
 
       allow create: if isVerifiedUser() &&
         isValidId(inviteId) &&
         isValidInvite(incoming(), inviteId) &&
-        isGroupOwner(incoming().groupId) &&
-        incoming().groupOwnerId == request.auth.uid &&
+        isGroupOwnerOrSubOwner(incoming().groupId) &&
+        incoming().groupOwnerId == groupDoc(incoming().groupId).data.ownerId &&
         incoming().invitedByUid == request.auth.uid &&
         incoming().invitedByEmail.lower() == userEmailLower() &&
         incoming().status == 'pending' &&
@@ -629,10 +698,10 @@ service cloud.firestore {
             existsAfter(/databases/$(database)/documents/groups/$(existing().groupId)/members/$(request.auth.uid)) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'submittedCode', 'acceptedByUid', 'acceptedAt'])
           ) ||
-          // Action 2: Owner revokes a pending invite
+          // Action 2: Owner/sub-owner revokes a pending invite
           (
             existing().status == 'pending' &&
-            isGroupOwner(existing().groupId) &&
+            isGroupOwnerOrSubOwner(existing().groupId) &&
             incoming().status == 'revoked' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status'])
           ) ||
@@ -645,19 +714,22 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedUser() && isValidId(inviteId) && isGroupOwner(existing().groupId);
+      allow delete: if isVerifiedUser() && isValidId(inviteId) && isGroupOwnerOrSubOwner(existing().groupId);
     }
 
     // Group Invite QR Tokens (unguessable random token doc IDs, zero PII)
     match /groupJoinTokens/{joinToken} {
       allow get: if isValidId(joinToken) && isVerifiedUser();
-      allow list: if isVerifiedUser() && resource.data.groupOwnerId == request.auth.uid;
+      allow list: if isVerifiedUser() && (
+        resource.data.groupOwnerId == request.auth.uid ||
+        isGroupOwnerOrSubOwner(resource.data.groupId)
+      );
 
       allow create: if isVerifiedUser() &&
         isValidId(joinToken) &&
         isValidGroupJoinToken(incoming(), joinToken) &&
-        isGroupOwner(incoming().groupId) &&
-        incoming().groupOwnerId == request.auth.uid &&
+        isGroupOwnerOrSubOwner(incoming().groupId) &&
+        incoming().groupOwnerId == groupDoc(incoming().groupId).data.ownerId &&
         incoming().createdAt == request.time &&
         incoming().expiresAt > request.time &&
         incoming().updatedAt == request.time;
@@ -665,7 +737,7 @@ service cloud.firestore {
       allow update: if isVerifiedUser() &&
         isValidId(joinToken) &&
         isValidGroupJoinToken(incoming(), joinToken) &&
-        isGroupOwner(existing().groupId) &&
+        isGroupOwnerOrSubOwner(existing().groupId) &&
         incoming().joinToken == existing().joinToken &&
         incoming().groupId == existing().groupId &&
         incoming().createdAt == existing().createdAt &&
@@ -681,7 +753,17 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedUser() && isValidId(joinToken) && isGroupOwner(existing().groupId);
+      allow delete: if isVerifiedUser() && isValidId(joinToken) && isGroupOwnerOrSubOwner(existing().groupId);
+    }
+
+    // Terminal kiosk devices & pairing codes (server-side only via service
+    // account REST access; clients must never read or write these)
+    match /terminalDevices/{deviceId} {
+      allow read, write: if false;
+    }
+
+    match /devicePairingCodes/{codeId} {
+      allow read, write: if false;
     }
   }
 }

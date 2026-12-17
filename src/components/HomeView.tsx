@@ -55,7 +55,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
     records,
     activeGroupId,
     setActiveGroupId,
-    isAnyOwner,
+    isAnyManager,
     myPendingInvites,
     deepLinkInvite,
     clearDeepLinkInvite,
@@ -503,11 +503,17 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   };
 
   const ownedGroups = useMemo(
-    () => groups.filter((g) => g.ownerId === user?.uid),
+    () =>
+      groups.filter(
+        (g) => g.ownerId === user?.uid || (g.subOwnerIds ?? []).includes(user?.uid ?? ''),
+      ),
     [groups, user?.uid],
   );
   const memberGroups = useMemo(
-    () => groups.filter((g) => g.ownerId !== user?.uid),
+    () =>
+      groups.filter(
+        (g) => g.ownerId !== user?.uid && !(g.subOwnerIds ?? []).includes(user?.uid ?? ''),
+      ),
     [groups, user?.uid],
   );
 
@@ -540,7 +546,10 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
 
   const openJoinedClass = (groupId: string) => {
     const target = groups.find((g) => g.groupId === groupId);
-    if (target && target.ownerId === user?.uid) {
+    if (
+      target &&
+      (target.ownerId === user?.uid || (target.subOwnerIds ?? []).includes(user?.uid ?? ''))
+    ) {
       onOpenManage(groupId);
     } else {
       openMemberHistory(groupId);
@@ -989,7 +998,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
       )}
 
       {/* BELOW HERO: Owner Class Tile Grid */}
-      {isAnyOwner && (
+      {isAnyManager && (
         <section aria-label="管理中のクラス一覧" className="space-y-3.5">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-baseline gap-2.5">
@@ -1105,7 +1114,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                 {memberGroups.length}件
               </span>
             </div>
-            {!isAnyOwner && (
+            {!isAnyManager && (
               <button
                 type="button"
                 onClick={() => setShowCreateModal(true)}

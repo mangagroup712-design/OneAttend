@@ -24,7 +24,7 @@ function downloadCsvFile(filename: string, csvText: string) {
 }
 
 export function RecordsCsvPanel() {
-  const { activeGroup, isOwner, members, sessions, records, upsertAttendance } = useClub();
+  const { activeGroup, canManage, members, sessions, records, upsertAttendance } = useClub();
 
   const [selectedSessionId, setSelectedSessionId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | AttendanceStatus>('all');
@@ -95,7 +95,7 @@ export function RecordsCsvPanel() {
       });
   }, [activeSelectedSession, members, records, sessions, statusFilter, searchQuery]);
 
-  if (!isOwner || !activeGroup) {
+  if (!canManage || !activeGroup) {
     return null;
   }
 

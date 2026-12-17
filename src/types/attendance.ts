@@ -1,4 +1,4 @@
-export type MemberRole = 'owner' | 'member';
+export type MemberRole = 'owner' | 'sub_owner' | 'member';
 export type InviteStatus = 'pending' | 'accepted' | 'revoked';
 export type SessionStatus = 'active' | 'closed';
 export type AttendanceStatus = 'present' | 'late' | 'absent' | 'excused';
@@ -37,6 +37,7 @@ export interface ClubGroup {
   ownerId: string;
   ownerEmail: string;
   ownerName: string;
+  subOwnerIds: string[];
   memberCount: number;
   totalSessions: number;
   createdAtMs: number;

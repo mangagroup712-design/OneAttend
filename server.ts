@@ -6,6 +6,7 @@ import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import nodemailer from 'nodemailer';
 import { createServer as createViteServer } from 'vite';
+import { isTerminalConfigured, registerTerminalRoutes } from './server-terminal.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 3000);
@@ -199,6 +200,7 @@ async function startServer() {
       ok: true,
       service: 'OneAttend',
       emailConfigured: isEmailProviderConfigured(),
+      terminalConfigured: isTerminalConfigured(),
     });
   });
 
@@ -350,6 +352,8 @@ async function startServer() {
       });
     }
   });
+
+  registerTerminalRoutes(app, { verifyFirebaseBearerToken });
 
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({

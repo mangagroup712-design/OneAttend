@@ -27,6 +27,16 @@ export const DEMO_PERSONAS: DemoPersona[] = [
     },
   },
   {
+    id: 'sub_owner',
+    label: '副親アカウント（部員 A）',
+    user: {
+      uid: 'demo_member_1',
+      email: 'member1@example.com',
+      displayName: '部員 A',
+      emailVerified: true,
+    },
+  },
+  {
     id: 'student',
     label: '部員アカウント（メンバー A）',
     user: {
@@ -71,6 +81,7 @@ export function createInitialDemoState(): DemoState {
     ownerId: ownerUid,
     ownerEmail: 'advisor@example.com',
     ownerName: '顧問アカウント',
+    subOwnerIds: ['demo_member_1'],
     memberCount: 7,
     totalSessions: 6,
     createdAtMs: now - 25 * day,
@@ -97,7 +108,7 @@ export function createInitialDemoState(): DemoState {
       email: 'member1@example.com',
       displayName: '部員 A',
       label: '2年・パートA',
-      role: 'member',
+      role: 'sub_owner',
       inviteId: 'inv_seed_1',
       joinedAtMs: now - 24 * day,
       updatedAtMs: now - 24 * day,
@@ -261,6 +272,7 @@ export function createInitialDemoState(): DemoState {
     ownerId: ownerUid,
     ownerEmail: 'advisor@example.com',
     ownerName: '顧問アカウント',
+    subOwnerIds: [],
     memberCount: 4,
     totalSessions: 2,
     createdAtMs: now - 10 * day,
@@ -269,7 +281,7 @@ export function createInitialDemoState(): DemoState {
 
   const group2Members: GroupMember[] = [
     { ...members[0], groupId: group2Id },
-    { ...members[1], groupId: group2Id },
+    { ...members[1], groupId: group2Id, role: 'member' as const },
     { ...members[3], groupId: group2Id },
     { ...members[5], groupId: group2Id },
   ];

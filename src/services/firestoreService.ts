@@ -1,4 +1,6 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -66,6 +68,7 @@ function mapGroupDocData(groupId: string, d: Record<string, unknown>): ClubGroup
     ownerId: String(d.ownerId ?? ''),
     ownerEmail: String(d.ownerEmail ?? ''),
     ownerName: String(d.ownerName ?? ''),
+    subOwnerIds: Array.isArray(d.subOwnerIds) ? d.subOwnerIds.filter((x): x is string => typeof x === 'string') : [],
     memberCount: Number(d.memberCount ?? 0),
     totalSessions: Number(d.totalSessions ?? 0),
     createdAtMs: tsToMs(d.createdAt),
@@ -224,7 +227,7 @@ export function subscribeMyMemberProfile(
         email: String(d.email ?? ''),
         displayName: String(d.displayName ?? ''),
         label: String(d.label ?? ''),
-        role: d.role === 'owner' ? 'owner' : 'member',
+        role: d.role === 'owner' || d.role === 'sub_owner' ? d.role : 'member',
         inviteId: String(d.inviteId ?? ''),
         photoURL: typeof d.photoURL === 'string' && d.photoURL ? d.photoURL : undefined,
         joinedAtMs: tsToMs(d.joinedAt),
@@ -280,14 +283,15 @@ export function subscribeGroupMembersAsOwner(
           email: String(d.email ?? ''),
           displayName: String(d.displayName ?? ''),
           label: String(d.label ?? ''),
-          role: d.role === 'owner' ? 'owner' : 'member',
+          role: d.role === 'owner' || d.role === 'sub_owner' ? d.role : 'member',
           inviteId: String(d.inviteId ?? ''),
           photoURL: typeof d.photoURL === 'string' && d.photoURL ? d.photoURL : undefined,
           joinedAtMs: tsToMs(d.joinedAt),
           updatedAtMs: tsToMs(d.updatedAt),
         };
       });
-      members.sort((a, b) => (a.role === b.role ? a.displayName.localeCompare(b.displayName, 'ja') : a.role === 'owner' ? -1 : 1));
+      const roleRank = (r: string) => (r === 'owner' ? 0 : r === 'sub_owner' ? 1 : 2);
+      members.sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.displayName.localeCompare(b.displayName, 'ja'));
       onData(members);
     },
     (err) => handleFirestoreError(err, OperationType.LIST, path),
@@ -336,12 +340,13 @@ export function subscribeGroupSessionsAsOwner(
 export function subscribeAttendanceRecords(
   groupId: string,
   uid: string,
-  isOwner: boolean,
+  canManage: boolean,
+  groupOwnerId: string,
   onData: (records: AttendanceRecord[]) => void,
 ): Unsubscribe {
   const path = `groups/${groupId}/attendance`;
-  const q = isOwner
-    ? query(collection(db, 'groups', groupId, 'attendance'), where('groupOwnerId', '==', uid))
+  const q = canManage
+    ? query(collection(db, 'groups', groupId, 'attendance'), where('groupOwnerId', '==', groupOwnerId))
     : query(collection(db, 'groups', groupId, 'attendance'), where('uid', '==', uid));
 
   return onSnapshot(
@@ -488,6 +493,7 @@ export async function createGroupInFirestore(
     ownerId: user.uid,
     ownerEmail: emailLower,
     ownerName: displayName,
+    subOwnerIds: [],
     memberCount: 1,
     totalSessions: 0,
     createdAt: serverTimestamp(),
@@ -557,7 +563,7 @@ export async function inviteMemberInFirestore(
     inviteId,
     groupId: group.groupId,
     groupName: group.name,
-    groupOwnerId: owner.uid,
+    groupOwnerId: group.ownerId,
     email: emailLower,
     label: cleanLabel,
     status: 'pending',
@@ -569,7 +575,7 @@ export async function inviteMemberInFirestore(
   batch.set(doc(db, 'groups', group.groupId, 'inviteSecrets', inviteId), {
     inviteId,
     groupId: group.groupId,
-    groupOwnerId: owner.uid,
+    groupOwnerId: group.ownerId,
     email: emailLower,
     inviteCode,
     createdAt: serverTimestamp(),
@@ -661,6 +667,7 @@ export async function removeMemberInFirestore(groupId: string, targetUid: string
   batch.delete(doc(db, 'groups', groupId, 'members', targetUid));
   batch.update(doc(db, 'groups', groupId), {
     memberCount: increment(-1),
+    subOwnerIds: arrayRemove(targetUid),
     updatedAt: serverTimestamp(),
   });
   try {
@@ -688,6 +695,9 @@ export async function transferOwnershipInFirestore(
     ownerId: newOwner.uid,
     ownerEmail: normalizeEmail(newOwner.email),
     ownerName: newOwner.displayName,
+    subOwnerIds: (group.subOwnerIds ?? []).filter(
+      (id) => id !== newOwner.uid && id !== currentOwnerUid,
+    ),
     updatedAt: serverTimestamp(),
   });
 
@@ -738,6 +748,27 @@ export async function transferOwnershipInFirestore(
     ops += 1;
   }
 
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `groups/${group.groupId}`);
+  }
+}
+
+export async function setSubOwnerInFirestore(
+  group: ClubGroup,
+  targetUid: string,
+  makeSubOwner: boolean,
+): Promise<void> {
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'groups', group.groupId), {
+    subOwnerIds: makeSubOwner ? arrayUnion(targetUid) : arrayRemove(targetUid),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'groups', group.groupId, 'members', targetUid), {
+    role: makeSubOwner ? 'sub_owner' : 'member',
+    updatedAt: serverTimestamp(),
+  });
   try {
     await batch.commit();
   } catch (err) {

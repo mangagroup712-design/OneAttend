@@ -368,7 +368,7 @@ export function buildMemberSummaryCsv(summaries: MemberAttendanceSummary[]): str
       sanitizeCsvCell(m.displayName),
       sanitizeCsvCell(m.email),
       sanitizeCsvCell(m.label || ''),
-      sanitizeCsvCell(m.role === 'owner' ? '親アカウント(管理者)' : 'メンバー'),
+      sanitizeCsvCell(m.role === 'owner' ? '親アカウント(管理者)' : m.role === 'sub_owner' ? '副親アカウント' : 'メンバー'),
       sanitizeCsvCell(m.presentCount),
       sanitizeCsvCell(m.lateCount),
       sanitizeCsvCell(m.excusedCount),

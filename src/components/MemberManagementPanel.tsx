@@ -81,6 +81,7 @@ export function MemberManagementPanel() {
     emailConfigured,
     activeGroup,
     isOwner,
+    canManage,
     members,
     sessions,
     records,
@@ -93,6 +94,8 @@ export function MemberManagementPanel() {
     toggleGroupJoinToken,
     removeMember,
     transferOwnership,
+    addSubOwner,
+    removeSubOwner,
     markMemberPresent,
     cancelMemberAttendance,
   } = useClub();
@@ -162,12 +165,14 @@ export function MemberManagementPanel() {
   const [qrModalInvite, setQrModalInvite] = useState<GroupInvite | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Ownership transfer state
+  // Ownership transfer / sub-owner state
+  const [permissionOperation, setPermissionOperation] = useState<'transfer' | 'add_sub_owner'>('transfer');
   const [targetTransferUid, setTargetTransferUid] = useState('');
   const [confirmGroupName, setConfirmGroupName] = useState('');
   const [transferring, setTransferring] = useState(false);
   const [transferError, setTransferError] = useState<string | null>(null);
-  const [transferSuccess, setTransferSuccess] = useState(false);
+  const [transferSuccess, setTransferSuccess] = useState<string | null>(null);
+  const [removingSubOwnerUid, setRemovingSubOwnerUid] = useState<string | null>(null);
 
   // Close 3-dot dropdown on outside click, Escape, scroll, or resize
   useEffect(() => {
@@ -228,11 +233,19 @@ export function MemberManagementPanel() {
     () => members.filter((m) => m.uid !== user?.uid),
     [members, user],
   );
+  const subOwnerCandidates = useMemo(
+    () => members.filter((m) => m.uid !== user?.uid && m.role === 'member'),
+    [members, user],
+  );
+  const subOwners = useMemo(
+    () => members.filter((m) => m.role === 'sub_owner'),
+    [members],
+  );
 
-  if (!isOwner || !activeGroup) {
+  if (!canManage || !activeGroup) {
     return (
       <div className="oa-surface p-6 text-sm text-[color:var(--moss)]">
-        メンバー管理・招待・権限譲渡はグループの親アカウントのみ利用できます。
+        メンバー管理・招待はグループの親・副親アカウントのみ利用できます。
       </div>
     );
   }
@@ -429,28 +442,57 @@ export function MemberManagementPanel() {
     return `mailto:${encodeURIComponent(email)}?subject=${subject}&body=${body}`;
   };
 
-  const handleTransferOwnership = async (e: React.FormEvent) => {
+  const handlePermissionOperation = async (e: React.FormEvent) => {
     e.preventDefault();
     setTransferError(null);
-    setTransferSuccess(false);
+    setTransferSuccess(null);
     if (!targetTransferUid) {
-      setTransferError('譲渡先のメンバーを選択してください。');
+      setTransferError(
+        permissionOperation === 'transfer'
+          ? '譲渡先のメンバーを選択してください。'
+          : '副親にするメンバーを選択してください。',
+      );
       return;
     }
-    if (confirmGroupName.trim() !== activeGroup.name) {
+    if (permissionOperation === 'transfer' && confirmGroupName.trim() !== activeGroup.name) {
       setTransferError(`確認のためグループ名「${activeGroup.name}」を正確に入力してください。`);
       return;
     }
     setTransferring(true);
     try {
-      await transferOwnership(targetTransferUid);
-      setTransferSuccess(true);
+      if (permissionOperation === 'transfer') {
+        await transferOwnership(targetTransferUid);
+        setTransferSuccess('親アカウント権限を譲渡しました。');
+      } else {
+        await addSubOwner(targetTransferUid);
+        setTransferSuccess('副親アカウントとして追加しました。');
+      }
       setConfirmGroupName('');
       setTargetTransferUid('');
     } catch (err) {
-      setTransferError(formatAppError(err, '権限譲渡に失敗しました。'));
+      setTransferError(
+        formatAppError(
+          err,
+          permissionOperation === 'transfer' ? '権限譲渡に失敗しました。' : '副親の追加に失敗しました。',
+        ),
+      );
     } finally {
       setTransferring(false);
+    }
+  };
+
+  const handleRemoveSubOwner = async (member: GroupMember) => {
+    if (!window.confirm(`「${member.displayName}」を副親アカウントから外しますか？`)) return;
+    setRemovingSubOwnerUid(member.uid);
+    setTransferError(null);
+    setTransferSuccess(null);
+    try {
+      await removeSubOwner(member.uid);
+      setTransferSuccess('副親アカウントを解除しました。');
+    } catch (err) {
+      setTransferError(formatAppError(err, '副親の解除に失敗しました。'));
+    } finally {
+      setRemovingSubOwnerUid(null);
     }
   };
 
@@ -463,7 +505,11 @@ export function MemberManagementPanel() {
     activeMenuRecord && (activeMenuRecord.status === 'present' || activeMenuRecord.status === 'late'),
   );
   const activeMenuIsOwner = Boolean(
-    activeMenuMember && (activeMenuMember.role === 'owner' || activeMenuMember.uid === user?.uid),
+    activeMenuMember &&
+      (activeMenuMember.role === 'owner' ||
+        activeMenuMember.uid === activeGroup.ownerId ||
+        activeMenuMember.uid === user?.uid ||
+        (activeMenuMember.role === 'sub_owner' && !isOwner)),
   );
 
   return (
@@ -558,6 +604,8 @@ export function MemberManagementPanel() {
                     <td className="py-3 pr-4 text-xs whitespace-nowrap">
                       {m.role === 'owner' ? (
                         <span className="font-semibold text-[color:var(--leaf)]">親アカウント</span>
+                      ) : m.role === 'sub_owner' ? (
+                        <span className="font-semibold text-[color:var(--warn)]">副親</span>
                       ) : (
                         <span className="text-[color:var(--moss)]">メンバー</span>
                       )}
@@ -1130,24 +1178,55 @@ export function MemberManagementPanel() {
         )}
       </section>
 
-      {/* 5. Ownership Transfer Section (Owner Only) */}
+      {/* 5. Permission edit / add section (true owner only) */}
+      {isOwner ? (
       <section className="oa-surface p-6 space-y-4">
         <div className="flex items-center gap-2.5">
           <ArrowRightLeft className="w-5 h-5 text-[color:var(--warn)]" aria-hidden="true" />
           <div>
-            <h2 className="text-base font-bold text-[color:var(--ink)]">グループの親アカウント権限を譲渡</h2>
+            <h2 className="text-base font-bold text-[color:var(--ink)]">グループの権限の編集・追加</h2>
             <p className="text-xs text-[color:var(--moss)]">
-              顧問の異動や代表の交代時に、別の認証済みメンバーへ親アカウント権限（メンバー管理・QR配信・CSV出力・削除権限）を引き継ぎます。
+              親アカウント権限の譲渡、または親と同等の管理ができる副親アカウントの追加・解除を行います。副親は譲渡・副親管理・親アカウントの削除はできません。
             </p>
           </div>
         </div>
 
-        <div className="oa-banner-warn p-3.5 flex items-start gap-2.5 text-xs">
-          <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-[color:var(--warn)]" aria-hidden="true" />
-          <span>
-            譲渡を実行すると、あなたのアカウントは一般メンバーに変更され、管理機能へアクセスできなくなります。実行は取り消せません（新しい親アカウントからのみ再譲渡できます）。
-          </span>
+        <div className="max-w-xs">
+          <label htmlFor="permission-operation" className="block text-xs font-medium text-[color:var(--moss)] mb-1">
+            操作
+          </label>
+          <select
+            id="permission-operation"
+            value={permissionOperation}
+            onChange={(e) => {
+              setPermissionOperation(e.target.value as 'transfer' | 'add_sub_owner');
+              setTargetTransferUid('');
+              setConfirmGroupName('');
+              setTransferError(null);
+              setTransferSuccess(null);
+            }}
+            className="w-full px-3.5 py-2 text-sm"
+          >
+            <option value="transfer">親アカウント権限を譲渡</option>
+            <option value="add_sub_owner">副親アカウントとして追加</option>
+          </select>
         </div>
+
+        {permissionOperation === 'transfer' ? (
+          <div className="oa-banner-warn p-3.5 flex items-start gap-2.5 text-xs">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-[color:var(--warn)]" aria-hidden="true" />
+            <span>
+              譲渡を実行すると、あなたのアカウントは一般メンバーに変更され、管理機能へアクセスできなくなります。実行は取り消せません（新しい親アカウントからのみ再譲渡できます）。譲渡先が副親の場合は副親から外れます。
+            </span>
+          </div>
+        ) : (
+          <div className="oa-banner-warn p-3.5 flex items-start gap-2.5 text-xs">
+            <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-[color:var(--warn)]" aria-hidden="true" />
+            <span>
+              副親アカウントはメンバー管理・招待、QRセッション開始/終了、記録閲覧・CSV、手動出席ができます。親権限の譲渡、副親の追加・解除、親アカウントの削除はできません。解除はいつでもできます。
+            </span>
+          </div>
+        )}
 
         {transferError && (
           <div role="alert" className="oa-banner-error p-3 text-sm">
@@ -1156,19 +1235,55 @@ export function MemberManagementPanel() {
         )}
         {transferSuccess && (
           <div role="status" className="oa-banner-ok p-3 text-sm">
-            親アカウント権限を譲渡しました。
+            {transferSuccess}
           </div>
         )}
 
-        {transferableMembers.length === 0 ? (
+        <div className="space-y-2">
+          <h3 className="text-xs font-semibold text-[color:var(--moss)]">
+            現在の副親アカウント（{subOwners.length}名）
+          </h3>
+          {subOwners.length === 0 ? (
+            <p className="text-xs text-[color:var(--moss)]">副親アカウントはいません。</p>
+          ) : (
+            <ul className="divide-y divide-[color:color-mix(in_srgb,var(--ink)_8%,transparent)]">
+              {subOwners.map((m) => (
+                <li key={m.uid} className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <MemberAvatar member={m} />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium text-[color:var(--ink)]">
+                        {m.displayName}
+                        <span className="ml-2 text-xs font-semibold text-[color:var(--warn)]">副親</span>
+                      </div>
+                      <div className="text-xs font-mono text-[color:var(--moss)]">{m.email}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={removingSubOwnerUid === m.uid}
+                    onClick={() => void handleRemoveSubOwner(m)}
+                    className="oa-btn-secondary px-3 py-1.5 text-xs whitespace-nowrap"
+                  >
+                    {removingSubOwnerUid === m.uid ? '解除中...' : '副親を外す'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {(permissionOperation === 'transfer' ? transferableMembers : subOwnerCandidates).length === 0 ? (
           <p className="text-xs text-[color:var(--moss)]">
-            譲渡先となる他の参加メンバーがいません。先にメンバーを招待してください。
+            {permissionOperation === 'transfer'
+              ? '譲渡先となる他の参加メンバーがいません。先にメンバーを招待してください。'
+              : '副親にできるメンバーがいません。先にメンバーを招待してください。'}
           </p>
         ) : (
-          <form onSubmit={handleTransferOwnership} className="grid sm:grid-cols-12 gap-3 items-end">
-            <div className="sm:col-span-5">
+          <form onSubmit={handlePermissionOperation} className="grid sm:grid-cols-12 gap-3 items-end">
+            <div className={permissionOperation === 'transfer' ? 'sm:col-span-5' : 'sm:col-span-8'}>
               <label htmlFor="transfer-target" className="block text-xs font-medium text-[color:var(--moss)] mb-1">
-                新しい親アカウント（譲渡先）
+                {permissionOperation === 'transfer' ? '新しい親アカウント（譲渡先）' : '副親にするメンバー'}
               </label>
               <select
                 id="transfer-target"
@@ -1177,38 +1292,51 @@ export function MemberManagementPanel() {
                 className="w-full px-3.5 py-2 text-sm"
               >
                 <option value="">メンバーを選択してください</option>
-                {transferableMembers.map((m) => (
+                {(permissionOperation === 'transfer' ? transferableMembers : subOwnerCandidates).map((m) => (
                   <option key={m.uid} value={m.uid}>
-                    {m.displayName}（{m.email}）
+                    {m.displayName}（{m.email}）{m.role === 'sub_owner' ? '・副親' : ''}
                   </option>
                 ))}
               </select>
             </div>
-            <div className="sm:col-span-4">
-              <label htmlFor="transfer-confirm" className="block text-xs font-medium text-[color:var(--moss)] mb-1">
-                確認入力: 「{activeGroup.name}」と入力
-              </label>
-              <input
-                id="transfer-confirm"
-                type="text"
-                value={confirmGroupName}
-                onChange={(e) => setConfirmGroupName(e.target.value)}
-                placeholder={activeGroup.name}
-                className="w-full px-3.5 py-2 text-sm"
-              />
-            </div>
-            <div className="sm:col-span-3">
+            {permissionOperation === 'transfer' && (
+              <div className="sm:col-span-4">
+                <label htmlFor="transfer-confirm" className="block text-xs font-medium text-[color:var(--moss)] mb-1">
+                  確認入力: 「{activeGroup.name}」と入力
+                </label>
+                <input
+                  id="transfer-confirm"
+                  type="text"
+                  value={confirmGroupName}
+                  onChange={(e) => setConfirmGroupName(e.target.value)}
+                  placeholder={activeGroup.name}
+                  className="w-full px-3.5 py-2 text-sm"
+                />
+              </div>
+            )}
+            <div className={permissionOperation === 'transfer' ? 'sm:col-span-3' : 'sm:col-span-4'}>
               <button
                 type="submit"
                 disabled={transferring}
-                className="oa-btn-danger w-full px-4 py-2 text-sm whitespace-nowrap"
+                className={`${permissionOperation === 'transfer' ? 'oa-btn-danger' : 'oa-btn-primary'} w-full px-4 py-2 text-sm whitespace-nowrap`}
               >
-                {transferring ? '譲渡中...' : '親権限を譲渡する'}
+                {transferring
+                  ? permissionOperation === 'transfer'
+                    ? '譲渡中...'
+                    : '追加中...'
+                  : permissionOperation === 'transfer'
+                    ? '親権限を譲渡する'
+                    : '副親として追加する'}
               </button>
             </div>
           </form>
         )}
       </section>
+      ) : (
+        <section className="oa-surface p-6 text-sm text-[color:var(--moss)]">
+          あなたは副親アカウントです。親権限の譲渡と副親の追加・解除は親アカウントのみ行えます。
+        </section>
+      )}
 
       {/* Portal Horizontal 3-Dot Action Menu */}
       {openMenu &&

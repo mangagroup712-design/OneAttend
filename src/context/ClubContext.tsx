@@ -39,6 +39,7 @@ import {
   removeMemberInFirestore,
   removeMembershipIndexInFirestore,
   revokeInviteInFirestore,
+  setSubOwnerInFirestore,
   rotateSessionTokenInFirestore,
   startSessionInFirestore,
   subscribeActiveSessionForGroup,
@@ -91,7 +92,10 @@ interface ClubContextValue {
   activeGroup: ClubGroup | null;
   myMemberProfile: GroupMember | null;
   isOwner: boolean;
+  isSubOwner: boolean;
+  canManage: boolean;
   isAnyOwner: boolean;
+  isAnyManager: boolean;
   members: GroupMember[];
   sessions: AttendanceSession[];
   records: AttendanceRecord[];
@@ -126,6 +130,8 @@ interface ClubContextValue {
   ) => Promise<{ groupId: string; groupName: string; alreadyMember?: boolean }>;
   removeMember: (targetUid: string) => Promise<void>;
   transferOwnership: (newOwnerUid: string) => Promise<void>;
+  addSubOwner: (targetUid: string) => Promise<void>;
+  removeSubOwner: (targetUid: string) => Promise<void>;
   startSession: (input: StartSessionInput) => Promise<string>;
   launchOneTapQr: (groupId: string, options?: LaunchQrOptions) => Promise<void>;
   rotateSessionToken: (session: AttendanceSession) => Promise<void>;
@@ -406,32 +412,43 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     return fbAllInvites.filter((inv) => inv.status === 'pending' && inv.expiresAtMs > now);
   }, [fbAllInvites]);
 
-  // Subscribe to active session status for all owned groups
-  const fbOwnedGroupIdsKey = useMemo(() => {
-    if (!fbUid) return '';
-    const ownedSet = new Set<string>();
-    for (const g of fbOwnedGroups) ownedSet.add(g.groupId);
+  // Subscribe to active session status for all manageable groups
+  // (owned groups + groups where the user is a sub-owner).
+  const fbManageableGroupOwners = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!fbUid) return map;
+    for (const g of fbOwnedGroups) map.set(g.groupId, g.ownerId);
     for (const g of Object.values(fbGroupsMap)) {
-      if (g.ownerId === fbUid) ownedSet.add(g.groupId);
+      if (g.ownerId === fbUid || (g.subOwnerIds ?? []).includes(fbUid)) {
+        map.set(g.groupId, g.ownerId);
+      }
     }
-    return Array.from(ownedSet).sort().join(',');
+    return map;
   }, [fbOwnedGroups, fbGroupsMap, fbUid]);
+  const fbManageableGroupIdsKey = useMemo(
+    () => Array.from(fbManageableGroupOwners.keys()).sort().join(','),
+    [fbManageableGroupOwners],
+  );
 
   useEffect(() => {
-    if (isDemoMode || !authReady || !fbUid || !fbOwnedGroupIdsKey) {
+    if (isDemoMode || !authReady || !fbUid || !fbManageableGroupIdsKey) {
       setFbActiveSessionByGroup({});
       return;
     }
-    const ids = fbOwnedGroupIdsKey.split(',').filter(Boolean);
+    const ids = fbManageableGroupIdsKey.split(',').filter(Boolean);
     const unsubs = ids.map((gid) =>
-      subscribeActiveSessionForGroup(gid, fbUid, (hasActive) => {
-        setFbActiveSessionByGroup((prev) => ({ ...prev, [gid]: hasActive }));
-      }),
+      subscribeActiveSessionForGroup(
+        gid,
+        fbManageableGroupOwners.get(gid) ?? fbUid,
+        (hasActive) => {
+          setFbActiveSessionByGroup((prev) => ({ ...prev, [gid]: hasActive }));
+        },
+      ),
     );
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isDemoMode, authReady, fbUid, fbOwnedGroupIdsKey]);
+  }, [isDemoMode, authReady, fbUid, fbManageableGroupIdsKey, fbManageableGroupOwners]);
 
   // Subscribe to active group & member profile in Firebase mode
   useEffect(() => {
@@ -467,13 +484,20 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
   const fbIsOwner = Boolean(
     fbUid && resolvedFbActiveGroup && resolvedFbActiveGroup.ownerId === fbUid,
   );
+  const fbIsSubOwner = Boolean(
+    fbUid &&
+      resolvedFbActiveGroup &&
+      !fbIsOwner &&
+      (resolvedFbActiveGroup.subOwnerIds ?? []).includes(fbUid),
+  );
+  const fbCanManage = fbIsOwner || fbIsSubOwner;
 
   const fbActiveMyMember =
     fbMyMember && fbActiveGroupId && fbMyMember.groupId === fbActiveGroupId ? fbMyMember : null;
 
   // Subscribe to group subcollections (Owner gets full lists; member gets own records)
   useEffect(() => {
-    if (isDemoMode || !authReady || !fbUid || !fbActiveGroupId || (!fbActiveMyMember && !fbIsOwner)) {
+    if (isDemoMode || !authReady || !fbUid || !fbActiveGroupId || (!fbActiveMyMember && !fbCanManage)) {
       setFbMembers([]);
       setFbSessions([]);
       setFbRecords([]);
@@ -482,13 +506,16 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const unsubs: (() => void)[] = [];
-    unsubs.push(subscribeAttendanceRecords(fbActiveGroupId, fbUid, fbIsOwner, setFbRecords));
+    const groupOwnerId = resolvedFbActiveGroup?.ownerId ?? fbUid;
+    unsubs.push(
+      subscribeAttendanceRecords(fbActiveGroupId, fbUid, fbCanManage, groupOwnerId, setFbRecords),
+    );
 
-    if (fbIsOwner) {
-      unsubs.push(subscribeGroupMembersAsOwner(fbActiveGroupId, fbUid, setFbMembers));
-      unsubs.push(subscribeGroupSessionsAsOwner(fbActiveGroupId, fbUid, setFbSessions));
-      unsubs.push(subscribeGroupInvitesAsOwner(fbActiveGroupId, fbUid, setFbGroupInvites));
-      unsubs.push(subscribeGroupJoinTokenAsOwner(fbActiveGroupId, fbUid, setFbGroupJoinToken));
+    if (fbCanManage) {
+      unsubs.push(subscribeGroupMembersAsOwner(fbActiveGroupId, groupOwnerId, setFbMembers));
+      unsubs.push(subscribeGroupSessionsAsOwner(fbActiveGroupId, groupOwnerId, setFbSessions));
+      unsubs.push(subscribeGroupInvitesAsOwner(fbActiveGroupId, groupOwnerId, setFbGroupInvites));
+      unsubs.push(subscribeGroupJoinTokenAsOwner(fbActiveGroupId, groupOwnerId, setFbGroupJoinToken));
     } else if (fbActiveMyMember) {
       setFbMembers([fbActiveMyMember]);
       setFbSessions([]);
@@ -499,7 +526,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isDemoMode, authReady, fbUid, fbActiveGroupId, fbActiveMyMember, fbIsOwner]);
+  }, [isDemoMode, authReady, fbUid, fbActiveGroupId, fbActiveMyMember, fbCanManage, resolvedFbActiveGroup]);
 
   // Keep signed-in member Google displayName & photoURL synced
   useEffect(() => {
@@ -617,15 +644,28 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
   }, [isDemoMode, fbMyMember, activeGroup, activeUser, demoState]);
 
   const isOwner = Boolean(activeUser && activeGroup && activeGroup.ownerId === activeUser.uid);
+  const isSubOwner = Boolean(
+    activeUser &&
+      activeGroup &&
+      !isOwner &&
+      (activeGroup.subOwnerIds ?? []).includes(activeUser.uid),
+  );
+  const canManage = isOwner || isSubOwner;
   const isAnyOwner = Boolean(activeUser && groups.some((g) => g.ownerId === activeUser.uid));
+  const isAnyManager = Boolean(
+    activeUser &&
+      groups.some(
+        (g) => g.ownerId === activeUser.uid || (g.subOwnerIds ?? []).includes(activeUser.uid),
+      ),
+  );
 
   const members = useMemo(() => {
     if (!isDemoMode) return fbMembers;
     if (!activeGroup) return [];
     const all = demoState.membersByGroup[activeGroup.groupId] ?? [];
-    if (isOwner) return all;
+    if (canManage) return all;
     return myMemberProfile ? [myMemberProfile] : [];
-  }, [isDemoMode, fbMembers, activeGroup, demoState, isOwner, myMemberProfile]);
+  }, [isDemoMode, fbMembers, activeGroup, demoState, canManage, myMemberProfile]);
 
   const sessions = useMemo(() => {
     if (!isDemoMode) return fbSessions;
@@ -639,23 +679,23 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     if (!isDemoMode) return fbRecords;
     if (!activeGroup || !activeUser) return [];
     const all = demoState.recordsByGroup[activeGroup.groupId] ?? [];
-    const filtered = isOwner ? all : all.filter((r) => r.uid === activeUser.uid);
+    const filtered = canManage ? all : all.filter((r) => r.uid === activeUser.uid);
     return [...filtered].sort((a, b) => b.scannedAtMs - a.scannedAtMs);
-  }, [isDemoMode, fbRecords, activeGroup, activeUser, demoState, isOwner]);
+  }, [isDemoMode, fbRecords, activeGroup, activeUser, demoState, canManage]);
 
   const groupInvites = useMemo(() => {
     if (!isDemoMode) return fbGroupInvites;
-    if (!activeGroup || !isOwner) return [];
+    if (!activeGroup || !canManage) return [];
     return demoState.invites
       .filter((inv) => inv.groupId === activeGroup.groupId)
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [isDemoMode, fbGroupInvites, activeGroup, isOwner, demoState]);
+  }, [isDemoMode, fbGroupInvites, activeGroup, canManage, demoState]);
 
   const groupJoinToken = useMemo<GroupJoinToken | null>(() => {
     if (!isDemoMode) return fbGroupJoinToken;
-    if (!activeGroup || !isOwner) return null;
+    if (!activeGroup || !canManage) return null;
     return demoState.joinTokensByGroup[activeGroup.groupId] ?? null;
-  }, [isDemoMode, fbGroupJoinToken, activeGroup, isOwner, demoState.joinTokensByGroup]);
+  }, [isDemoMode, fbGroupJoinToken, activeGroup, canManage, demoState.joinTokensByGroup]);
 
   const myPendingInvites = useMemo(() => {
     if (!isDemoMode) return fbMyPendingInvites;
@@ -751,6 +791,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         ownerId: activeUser.uid,
         ownerEmail: activeUser.email,
         ownerName: activeUser.displayName,
+        subOwnerIds: [],
         memberCount: 1,
         totalSessions: 0,
         createdAtMs: now,
@@ -834,8 +875,8 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       email: string,
       label: string,
     ): Promise<{ inviteId: string; inviteCode: string; emailDelivery: EmailDeliveryResult }> => {
-      if (!activeUser || !activeGroup || !isOwner) {
-        throw new Error('親アカウントのみメンバーを招待できます。');
+      if (!activeUser || !activeGroup || !canManage) {
+        throw new Error('親・副親アカウントのみメンバーを招待できます。');
       }
       if (!isValidEmailAddress(email)) {
         throw new Error('有効なメールアドレスを入力してください。');
@@ -859,7 +900,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
           inviteId,
           groupId: activeGroup.groupId,
           groupName: activeGroup.name,
-          groupOwnerId: activeUser.uid,
+          groupOwnerId: activeGroup.ownerId,
           email: emailLower,
           label: label.trim(),
           status: 'pending',
@@ -886,12 +927,12 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
 
       return { inviteId, inviteCode, emailDelivery };
     },
-    [activeUser, activeGroup, isOwner, members, isDemoMode, sendInviteEmailViaApi],
+    [activeUser, activeGroup, canManage, members, isDemoMode, sendInviteEmailViaApi],
   );
 
   const resendInviteEmail = useCallback(
     async (invite: GroupInvite): Promise<EmailDeliveryResult> => {
-      if (!activeUser || !isOwner || !invite.inviteCode) {
+      if (!activeUser || !canManage || !invite.inviteCode) {
         throw new Error('招待コードが見つかりません。');
       }
       return sendInviteEmailViaApi({
@@ -903,7 +944,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         inviteCode: invite.inviteCode,
       });
     },
-    [activeUser, isOwner, sendInviteEmailViaApi],
+    [activeUser, canManage, sendInviteEmailViaApi],
   );
 
   const applyJoinedGroupOptimistically = useCallback(
@@ -1013,11 +1054,11 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
 
   const createOrRotateGroupJoinToken = useCallback(
     async (allowedDomain: string): Promise<GroupJoinToken> => {
-      if (!activeUser || !activeGroup || !isOwner) {
-        throw new Error('親アカウントのみ招待用QRコードを発行できます。');
+      if (!activeUser || !activeGroup || !canManage) {
+        throw new Error('親・副親アカウントのみ招待用QRコードを発行できます。');
       }
       if (!isDemoMode) {
-        return createOrRotateGroupJoinTokenInFirestore(activeGroup, activeUser.uid, allowedDomain);
+        return createOrRotateGroupJoinTokenInFirestore(activeGroup, activeGroup.ownerId, allowedDomain);
       }
       const cleanDomain = normalizeAllowedDomain(allowedDomain);
       const now = Date.now();
@@ -1025,7 +1066,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         joinToken: generateSecurityToken(16),
         groupId: activeGroup.groupId,
         groupName: activeGroup.name,
-        groupOwnerId: activeUser.uid,
+        groupOwnerId: activeGroup.ownerId,
         enabled: true,
         allowedDomain: cleanDomain,
         createdAtMs: now,
@@ -1041,12 +1082,12 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       }));
       return nextToken;
     },
-    [activeUser, activeGroup, isOwner, isDemoMode],
+    [activeUser, activeGroup, canManage, isDemoMode],
   );
 
   const toggleGroupJoinToken = useCallback(
     async (enabled: boolean, allowedDomain: string): Promise<void> => {
-      if (!activeUser || !activeGroup || !isOwner || !groupJoinToken) {
+      if (!activeUser || !activeGroup || !canManage || !groupJoinToken) {
         throw new Error('招待用QRコードが見つかりません。');
       }
       if (!isDemoMode) {
@@ -1068,7 +1109,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         },
       }));
     },
-    [activeUser, activeGroup, isOwner, groupJoinToken, isDemoMode],
+    [activeUser, activeGroup, canManage, groupJoinToken, isDemoMode],
   );
 
   const joinGroupWithToken = useCallback(
@@ -1146,7 +1187,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
 
   const revokeInvite = useCallback(
     async (inviteId: string) => {
-      if (!isOwner) throw new Error('親アカウントのみ招待を取り消せます。');
+      if (!canManage) throw new Error('親・副親アカウントのみ招待を取り消せます。');
       if (!isDemoMode) {
         await revokeInviteInFirestore(inviteId);
         return;
@@ -1158,16 +1199,23 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         ),
       }));
     },
-    [isOwner, isDemoMode],
+    [canManage, isDemoMode],
   );
 
   const removeMember = useCallback(
     async (targetUid: string) => {
-      if (!activeGroup || !isOwner || !activeUser) {
-        throw new Error('親アカウントのみメンバーを削除できます。');
+      if (!activeGroup || !canManage || !activeUser) {
+        throw new Error('親・副親アカウントのみメンバーを削除できます。');
       }
       if (targetUid === activeUser.uid) {
-        throw new Error('親アカウント自身を削除することはできません。先に親権限を譲渡してください。');
+        throw new Error('自分自身を削除することはできません。');
+      }
+      if (targetUid === activeGroup.ownerId) {
+        throw new Error('親アカウントを削除することはできません。');
+      }
+      const targetMember = members.find((m) => m.uid === targetUid);
+      if (targetMember?.role === 'sub_owner' && !isOwner) {
+        throw new Error('副親アカウントの削除は親アカウントのみ行えます。先に副親を外してください。');
       }
       if (!isDemoMode) {
         await removeMemberInFirestore(activeGroup.groupId, targetUid);
@@ -1188,7 +1236,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         },
       }));
     },
-    [activeGroup, isOwner, activeUser, isDemoMode],
+    [activeGroup, canManage, isOwner, activeUser, members, isDemoMode],
   );
 
   const transferOwnership = useCallback(
@@ -1216,6 +1264,9 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
                   ownerId: target.uid,
                   ownerEmail: target.email,
                   ownerName: target.displayName,
+                  subOwnerIds: (g.subOwnerIds ?? []).filter(
+                    (id) => id !== target.uid && id !== activeUser.uid,
+                  ),
                   updatedAtMs: now,
                 }
               : g,
@@ -1225,7 +1276,12 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
             [gid]: (prev.membersByGroup[gid] ?? []).map((m) => ({
               ...m,
               groupOwnerId: target.uid,
-              role: m.uid === target.uid ? 'owner' : 'member',
+              role:
+                m.uid === target.uid
+                  ? 'owner'
+                  : m.uid === activeUser.uid
+                    ? 'member'
+                    : m.role,
               updatedAtMs: now,
             })),
           },
@@ -1262,14 +1318,69 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     [activeGroup, isOwner, activeUser, members, isDemoMode],
   );
 
+  const setSubOwner = useCallback(
+    async (targetUid: string, makeSubOwner: boolean) => {
+      if (!activeGroup || !isOwner || !activeUser) {
+        throw new Error('副親アカウントの追加・解除は親アカウントのみ行えます。');
+      }
+      const target = members.find((m) => m.uid === targetUid);
+      if (!target || target.uid === activeGroup.ownerId) {
+        throw new Error('対象の有効なメンバーを選択してください。');
+      }
+      if (makeSubOwner && target.role === 'sub_owner') {
+        throw new Error('すでに副親アカウントです。');
+      }
+      if (!makeSubOwner && target.role !== 'sub_owner') {
+        throw new Error('副親アカウントではありません。');
+      }
+      if (!isDemoMode) {
+        await setSubOwnerInFirestore(activeGroup, targetUid, makeSubOwner);
+        return;
+      }
+      const now = Date.now();
+      setDemoState((prev) => ({
+        ...prev,
+        groups: prev.groups.map((g) =>
+          g.groupId === activeGroup.groupId
+            ? {
+                ...g,
+                subOwnerIds: makeSubOwner
+                  ? Array.from(new Set([...(g.subOwnerIds ?? []), targetUid]))
+                  : (g.subOwnerIds ?? []).filter((id) => id !== targetUid),
+                updatedAtMs: now,
+              }
+            : g,
+        ),
+        membersByGroup: {
+          ...prev.membersByGroup,
+          [activeGroup.groupId]: (prev.membersByGroup[activeGroup.groupId] ?? []).map((m) =>
+            m.uid === targetUid
+              ? { ...m, role: makeSubOwner ? ('sub_owner' as const) : ('member' as const), updatedAtMs: now }
+              : m,
+          ),
+        },
+      }));
+    },
+    [activeGroup, isOwner, activeUser, members, isDemoMode],
+  );
+
+  const addSubOwner = useCallback(
+    (targetUid: string) => setSubOwner(targetUid, true),
+    [setSubOwner],
+  );
+  const removeSubOwner = useCallback(
+    (targetUid: string) => setSubOwner(targetUid, false),
+    [setSubOwner],
+  );
+
   const startSession = useCallback(
     async (input: StartSessionInput): Promise<string> => {
-      if (!activeGroup || !isOwner || !activeUser) {
-        throw new Error('親アカウントのみ出席受付を開始できます。');
+      if (!activeGroup || !canManage || !activeUser) {
+        throw new Error('親・副親アカウントのみ出席受付を開始できます。');
       }
       if (!input.title.trim()) throw new Error('活動名を入力してください。');
       if (!isDemoMode) {
-        return startSessionInFirestore(activeGroup, activeUser.uid, input);
+        return startSessionInFirestore(activeGroup, activeGroup.ownerId, input);
       }
       const sessionId = generateSafeId('sess');
       const now = Date.now();
@@ -1282,7 +1393,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       const newSession: AttendanceSession = {
         sessionId,
         groupId: activeGroup.groupId,
-        groupOwnerId: activeUser.uid,
+        groupOwnerId: activeGroup.ownerId,
         title: input.title.trim(),
         dateKey: formatDateKey(new Date(now)),
         status: 'active',
@@ -1312,15 +1423,19 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       }));
       return sessionId;
     },
-    [activeGroup, isOwner, activeUser, isDemoMode],
+    [activeGroup, canManage, activeUser, isDemoMode],
   );
 
   const launchOneTapQr = useCallback(
     async (groupId: string, options?: LaunchQrOptions): Promise<void> => {
       if (!activeUser) throw new Error('ログインが必要です。');
       const targetGroup = groups.find((g) => g.groupId === groupId);
-      if (!targetGroup || targetGroup.ownerId !== activeUser.uid) {
-        throw new Error('親アカウントのみQR受付を開始できます。');
+      if (
+        !targetGroup ||
+        (targetGroup.ownerId !== activeUser.uid &&
+          !(targetGroup.subOwnerIds ?? []).includes(activeUser.uid))
+      ) {
+        throw new Error('親・副親アカウントのみQR受付を開始できます。');
       }
       setActiveGroupId(groupId);
 
@@ -1336,7 +1451,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       if (activeSessionByGroup[groupId]) {
         if (options && (typeof options.lateAfterMs === 'number' || customTitle)) {
           if (!isDemoMode) {
-            const updated = await updateActiveSessionSettingsInFirestore(groupId, activeUser.uid, {
+            const updated = await updateActiveSessionSettingsInFirestore(groupId, targetGroup.ownerId, {
               lateAfterMs: resolvedLateAfterMs,
               title: customTitle,
             });
@@ -1378,7 +1493,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       };
 
       if (!isDemoMode) {
-        await startSessionInFirestore(targetGroup, activeUser.uid, defaultInput);
+        await startSessionInFirestore(targetGroup, targetGroup.ownerId, defaultInput);
         return;
       }
 
@@ -1386,7 +1501,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       const newSession: AttendanceSession = {
         sessionId,
         groupId: targetGroup.groupId,
-        groupOwnerId: activeUser.uid,
+        groupOwnerId: targetGroup.ownerId,
         title: defaultTitle,
         dateKey: formatDateKey(d),
         status: 'active',
@@ -1420,7 +1535,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
 
   const rotateSessionToken = useCallback(
     async (session: AttendanceSession) => {
-      if (!activeGroup || !isOwner) return;
+      if (!activeGroup || !canManage) return;
       if (!isDemoMode) {
         await rotateSessionTokenInFirestore(activeGroup.groupId, session);
         return;
@@ -1445,12 +1560,12 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         },
       }));
     },
-    [activeGroup, isOwner, isDemoMode],
+    [activeGroup, canManage, isDemoMode],
   );
 
   const closeSession = useCallback(
     async (sessionId: string) => {
-      if (!activeGroup || !isOwner) return;
+      if (!activeGroup || !canManage) return;
       if (!isDemoMode) {
         await closeSessionInFirestore(activeGroup.groupId, sessionId);
         return;
@@ -1466,7 +1581,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         },
       }));
     },
-    [activeGroup, isOwner, isDemoMode],
+    [activeGroup, canManage, isDemoMode],
   );
 
   const checkInWithQr = useCallback(
@@ -1543,13 +1658,13 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       status: AttendanceStatus,
       note: string,
     ) => {
-      if (!activeGroup || !isOwner || !activeUser) {
-        throw new Error('親アカウントのみ出欠記録を編集できます。');
+      if (!activeGroup || !canManage || !activeUser) {
+        throw new Error('親・副親アカウントのみ出欠記録を編集できます。');
       }
       if (!isDemoMode) {
         await upsertAttendanceByOwnerInFirestore(
           activeGroup.groupId,
-          activeUser.uid,
+          activeGroup.ownerId,
           session,
           member,
           status,
@@ -1572,7 +1687,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
               {
                 attendanceId,
                 groupId: activeGroup.groupId,
-                groupOwnerId: activeUser.uid,
+                groupOwnerId: activeGroup.ownerId,
                 sessionId: session.sessionId,
                 sessionTitle: session.title,
                 dateKey: session.dateKey,
@@ -1597,13 +1712,13 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         };
       });
     },
-    [activeGroup, isOwner, activeUser, isDemoMode],
+    [activeGroup, canManage, activeUser, isDemoMode],
   );
 
   const markMemberPresent = useCallback(
     async (member: GroupMember, targetSessionId?: string): Promise<string> => {
-      if (!activeGroup || !isOwner || !activeUser) {
-        throw new Error('親アカウントのみ手動出席を登録できます。');
+      if (!activeGroup || !canManage || !activeUser) {
+        throw new Error('親・副親アカウントのみ手動出席を登録できます。');
       }
       const now = Date.now();
       const d = new Date(now);
@@ -1618,7 +1733,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         if (!isDemoMode) {
           targetSession = await createManualAttendanceSessionInFirestore(
             activeGroup,
-            activeUser.uid,
+            activeGroup.ownerId,
             manualTitle,
           );
         } else {
@@ -1626,7 +1741,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
           const createdSession: AttendanceSession = {
             sessionId: newSessionId,
             groupId: activeGroup.groupId,
-            groupOwnerId: activeUser.uid,
+            groupOwnerId: activeGroup.ownerId,
             title: manualTitle,
             dateKey: formatDateKey(d),
             status: 'closed',
@@ -1647,7 +1762,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
           const newRec: AttendanceRecord = {
             attendanceId,
             groupId: activeGroup.groupId,
-            groupOwnerId: activeUser.uid,
+            groupOwnerId: activeGroup.ownerId,
             sessionId: createdSession.sessionId,
             sessionTitle: createdSession.title,
             dateKey: createdSession.dateKey,
@@ -1684,13 +1799,13 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       await upsertAttendance(targetSession, member, 'present', '手動出席（管理者）');
       return targetSession.sessionId;
     },
-    [activeGroup, isOwner, activeUser, sessions, isDemoMode, upsertAttendance],
+    [activeGroup, canManage, activeUser, sessions, isDemoMode, upsertAttendance],
   );
 
   const cancelMemberAttendance = useCallback(
     async (sessionId: string, memberUid: string): Promise<void> => {
-      if (!activeGroup || !isOwner || !activeUser) {
-        throw new Error('親アカウントのみ出席を取り消せます。');
+      if (!activeGroup || !canManage || !activeUser) {
+        throw new Error('親・副親アカウントのみ出席を取り消せます。');
       }
       if (!isDemoMode) {
         await deleteAttendanceByOwnerInFirestore(activeGroup.groupId, sessionId, memberUid);
@@ -1707,7 +1822,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         },
       }));
     },
-    [activeGroup, isOwner, activeUser, isDemoMode],
+    [activeGroup, canManage, activeUser, isDemoMode],
   );
 
   const value: ClubContextValue = {
@@ -1725,7 +1840,10 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     activeGroup,
     myMemberProfile,
     isOwner,
+    isSubOwner,
+    canManage,
     isAnyOwner,
+    isAnyManager,
     members,
     sessions,
     records,
@@ -1752,6 +1870,8 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     joinGroupWithToken,
     removeMember,
     transferOwnership,
+    addSubOwner,
+    removeSubOwner,
     startSession,
     launchOneTapQr,
     rotateSessionToken,

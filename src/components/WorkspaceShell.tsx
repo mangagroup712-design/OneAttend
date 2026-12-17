@@ -35,7 +35,7 @@ export function WorkspaceShell() {
     sessions,
     activeSessionByGroup,
     setActiveGroupId,
-    isOwner,
+    canManage,
     launchOneTapQr,
   } = useClub();
 
@@ -70,10 +70,10 @@ export function WorkspaceShell() {
 
   // Guard owner-only views if ownership was transferred or revoked
   useEffect(() => {
-    if ((view === 'manage' || view === 'qr') && activeGroup && !isOwner) {
+    if ((view === 'manage' || view === 'qr') && activeGroup && !canManage) {
       setView('home');
     }
-  }, [view, activeGroup, isOwner]);
+  }, [view, activeGroup, canManage]);
 
   // Smoothly scroll back to top whenever navigating between pages/views
   useEffect(() => {
@@ -254,7 +254,7 @@ export function WorkspaceShell() {
             </motion.div>
           )}
 
-          {view === 'manage' && activeGroup && isOwner && (
+          {view === 'manage' && activeGroup && canManage && (
             <motion.div
               key={`view-manage-${activeGroup.groupId}`}
               initial={{ opacity: 0, y: 6 }}
@@ -269,7 +269,7 @@ export function WorkspaceShell() {
             </motion.div>
           )}
 
-          {view === 'qr' && activeGroup && isOwner && (
+          {view === 'qr' && activeGroup && canManage && (
             <motion.div
               key={`view-qr-${activeGroup.groupId}`}
               initial={{ opacity: 0, y: 6 }}

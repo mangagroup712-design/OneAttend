@@ -1,16 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   ArrowRightLeft,
   Check,
+  CheckCircle2,
   Copy,
   Download,
   Mail,
   Maximize2,
+  MoreHorizontal,
   PauseCircle,
   PlayCircle,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Send,
+  Settings,
   ShieldAlert,
   Trash2,
   UserPlus,
@@ -18,7 +24,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useClub } from '../context/ClubContext';
-import { EmailDeliveryResult, GroupInvite } from '../types/attendance';
+import { AttendanceRecord, AttendanceStatus, EmailDeliveryResult, GroupInvite, GroupMember } from '../types/attendance';
 import {
   buildInviteShareLink,
   calculateMemberStats,
@@ -28,9 +34,50 @@ import {
 } from '../utils/attendanceLogic';
 import { generateQrPngDataUrl, QrCodeDisplay } from './QrCodeCanvas';
 
+const EASE_OUT_EXPO: [number, number, number, number] = [0.16, 1, 0.3, 1];
+
+function MemberAvatar({ member }: { member: GroupMember }) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [member.photoURL]);
+
+  const initial = (member.displayName || member.email || '?').trim().charAt(0).toUpperCase();
+
+  if (member.photoURL && !imgFailed) {
+    return (
+      <img
+        src={member.photoURL}
+        alt=""
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className="w-9 h-9 rounded-full object-cover shrink-0 border border-[color:color-mix(in_srgb,var(--ink)_15%,transparent)] bg-white"
+      />
+    );
+  }
+
+  return (
+    <div
+      aria-hidden="true"
+      className="w-9 h-9 rounded-full shrink-0 flex items-center justify-center text-xs font-bold border border-[color:color-mix(in_srgb,var(--leaf)_25%,transparent)] bg-[color:color-mix(in_srgb,var(--lime)_26%,white)] text-[color:var(--moss)]"
+    >
+      {initial}
+    </div>
+  );
+}
+
+const SESSION_STATUS_TEXT: Record<AttendanceStatus, { label: string; className: string }> = {
+  present: { label: '出席', className: 'font-semibold text-[color:var(--leaf)]' },
+  late: { label: '遅刻', className: 'font-semibold text-[color:var(--warn)]' },
+  excused: { label: '公欠', className: 'font-medium text-[color:var(--moss)]' },
+  absent: { label: '欠席', className: 'font-semibold text-[color:var(--error)]' },
+};
+
 export function MemberManagementPanel() {
   const {
     user,
+    isDemoMode,
     emailConfigured,
     activeGroup,
     isOwner,
@@ -46,7 +93,42 @@ export function MemberManagementPanel() {
     toggleGroupJoinToken,
     removeMember,
     transferOwnership,
+    markMemberPresent,
+    cancelMemberAttendance,
   } = useClub();
+
+  // Member table target session & feedback
+  const defaultSessionId = useMemo(() => {
+    return sessions.find((s) => s.status === 'active')?.sessionId ?? sessions[0]?.sessionId ?? '';
+  }, [sessions]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string>(defaultSessionId);
+
+  useEffect(() => {
+    if (!sessions.length) {
+      setSelectedSessionId('');
+      return;
+    }
+    if (!selectedSessionId || !sessions.some((s) => s.sessionId === selectedSessionId)) {
+      setSelectedSessionId(defaultSessionId);
+    }
+  }, [sessions, selectedSessionId, defaultSessionId]);
+
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [menuBusyUid, setMenuBusyUid] = useState<string | null>(null);
+
+  // Horizontal 3-dot portal menu state
+  const [openMenu, setOpenMenu] = useState<{
+    uid: string;
+    top: number;
+    right: number;
+    openUpward: boolean;
+  } | null>(null);
+  const menuPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  // Delete confirmation modal state
+  const [confirmDeleteMember, setConfirmDeleteMember] = useState<GroupMember | null>(null);
+  const [deletingMember, setDeletingMember] = useState(false);
 
   // Group Join QR state
   const [allowedDomainInput, setAllowedDomainInput] = useState(
@@ -87,7 +169,40 @@ export function MemberManagementPanel() {
   const [transferError, setTransferError] = useState<string | null>(null);
   const [transferSuccess, setTransferSuccess] = useState(false);
 
-  const [actionError, setActionError] = useState<string | null>(null);
+  // Close 3-dot dropdown on outside click, Escape, scroll, or resize
+  useEffect(() => {
+    if (!openMenu) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (menuPopoverRef.current && target && menuPopoverRef.current.contains(target)) {
+        return;
+      }
+      if (
+        target instanceof Element &&
+        target.closest(`[data-member-menu-trigger="${openMenu.uid}"]`)
+      ) {
+        return;
+      }
+      setOpenMenu(null);
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenMenu(null);
+    };
+    const handleViewportChange = () => setOpenMenu(null);
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleViewportChange, true);
+    window.addEventListener('resize', handleViewportChange);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleViewportChange, true);
+      window.removeEventListener('resize', handleViewportChange);
+    };
+  }, [openMenu]);
 
   const memberSummaries = useMemo(
     () => calculateMemberStats(members, sessions, records),
@@ -97,6 +212,17 @@ export function MemberManagementPanel() {
     () => new Map(memberSummaries.map((s) => [s.uid, s])),
     [memberSummaries],
   );
+
+  const selectedSessionRecordByUid = useMemo(() => {
+    const map = new Map<string, AttendanceRecord>();
+    if (!selectedSessionId) return map;
+    for (const r of records) {
+      if (r.sessionId === selectedSessionId) {
+        map.set(r.uid, r);
+      }
+    }
+    return map;
+  }, [records, selectedSessionId]);
 
   const transferableMembers = useMemo(
     () => members.filter((m) => m.uid !== user?.uid),
@@ -123,6 +249,73 @@ export function MemberManagementPanel() {
       window.setTimeout(() => setCopiedKey(null), 2000);
     } catch {
       // Ignore clipboard failure
+    }
+  };
+
+  const toggleMemberMenu = (uid: string, buttonEl: HTMLButtonElement) => {
+    if (openMenu?.uid === uid) {
+      setOpenMenu(null);
+      return;
+    }
+    const rect = buttonEl.getBoundingClientRect();
+    const estimatedMenuHeight = 168;
+    const spaceBelow = window.innerHeight - rect.bottom;
+    const openUpward = spaceBelow < estimatedMenuHeight && rect.top > estimatedMenuHeight;
+    setOpenMenu({
+      uid,
+      top: openUpward ? rect.top - 6 : rect.bottom + 6,
+      right: Math.max(12, window.innerWidth - rect.right),
+      openUpward,
+    });
+  };
+
+  const handleMarkPresent = async (member: GroupMember) => {
+    setActionError(null);
+    setActionNotice(null);
+    setOpenMenu(null);
+    setMenuBusyUid(member.uid);
+    try {
+      const usedSessionId = await markMemberPresent(member, selectedSessionId || undefined);
+      setSelectedSessionId(usedSessionId);
+      setActionNotice(`「${member.displayName}」を手動で出席として記録しました。`);
+    } catch (err) {
+      setActionError(formatAppError(err, '手動出席の記録に失敗しました。'));
+    } finally {
+      setMenuBusyUid(null);
+    }
+  };
+
+  const handleCancelAttendance = async (member: GroupMember) => {
+    if (!selectedSessionId) return;
+    setActionError(null);
+    setActionNotice(null);
+    setOpenMenu(null);
+    setMenuBusyUid(member.uid);
+    try {
+      await cancelMemberAttendance(selectedSessionId, member.uid);
+      setActionNotice(`「${member.displayName}」の出席を取り消しました。`);
+    } catch (err) {
+      setActionError(formatAppError(err, '出席の取り消しに失敗しました。'));
+    } finally {
+      setMenuBusyUid(null);
+    }
+  };
+
+  const handleConfirmDeleteMember = async () => {
+    if (!confirmDeleteMember) return;
+    setActionError(null);
+    setActionNotice(null);
+    setDeletingMember(true);
+    try {
+      const targetName = confirmDeleteMember.displayName;
+      await removeMember(confirmDeleteMember.uid);
+      setConfirmDeleteMember(null);
+      setActionNotice(`「${targetName}」をグループから削除しました。`);
+    } catch (err) {
+      setActionError(formatAppError(err, 'メンバーの削除に失敗しました。'));
+      setConfirmDeleteMember(null);
+    } finally {
+      setDeletingMember(false);
     }
   };
 
@@ -181,7 +374,7 @@ export function MemberManagementPanel() {
     setInviteError(null);
     setCreatedInvite(null);
     if (!inviteEmail.trim()) {
-      setInviteError('招待する生徒のメールアドレスを入力してください。');
+      setInviteError('招待するメンバーのメールアドレスを入力してください。');
       return;
     }
     setInviting(true);
@@ -236,15 +429,6 @@ export function MemberManagementPanel() {
     return `mailto:${encodeURIComponent(email)}?subject=${subject}&body=${body}`;
   };
 
-  const handleRemoveMember = async (uid: string) => {
-    setActionError(null);
-    try {
-      await removeMember(uid);
-    } catch (err) {
-      setActionError(formatAppError(err, '削除に失敗しました。'));
-    }
-  };
-
   const handleTransferOwnership = async (e: React.FormEvent) => {
     e.preventDefault();
     setTransferError(null);
@@ -271,10 +455,237 @@ export function MemberManagementPanel() {
   };
 
   const pendingInvites = groupInvites.filter((i) => i.status === 'pending');
+  const activeMenuMember = openMenu ? members.find((m) => m.uid === openMenu.uid) ?? null : null;
+  const activeMenuRecord = activeMenuMember
+    ? selectedSessionRecordByUid.get(activeMenuMember.uid)
+    : undefined;
+  const activeMenuAttended = Boolean(
+    activeMenuRecord && (activeMenuRecord.status === 'present' || activeMenuRecord.status === 'late'),
+  );
+  const activeMenuIsOwner = Boolean(
+    activeMenuMember && (activeMenuMember.role === 'owner' || activeMenuMember.uid === user?.uid),
+  );
 
   return (
     <div className="space-y-6">
-      {/* 1. Group Invitation QR Code Section */}
+      {/* 1. Joined Members Table (Placed ABOVE invitation sections) */}
+      <section className="oa-surface p-6 space-y-4" data-testid="members-list-section">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-bold text-[color:var(--ink)]">
+              参加メンバー一覧（{members.length}名）
+            </h2>
+            <p className="text-xs text-[color:var(--moss)] mt-0.5">
+              QR読み取りエラー時は各行右端の「⋯」から手動出席・出席取り消し・メンバー削除を行えます。
+            </p>
+          </div>
+
+          {sessions.length > 0 ? (
+            <div className="flex items-center gap-2">
+              <label
+                htmlFor="member-target-session"
+                className="text-xs font-medium text-[color:var(--moss)] whitespace-nowrap"
+              >
+                対象の活動:
+              </label>
+              <select
+                id="member-target-session"
+                aria-label="対象の活動"
+                value={selectedSessionId}
+                onChange={(e) => setSelectedSessionId(e.target.value)}
+                className="px-3 py-1.5 text-xs max-w-[240px]"
+              >
+                {sessions.map((s) => (
+                  <option key={s.sessionId} value={s.sessionId}>
+                    {s.dateKey} · {s.title}
+                    {s.status === 'active' ? '（受付中）' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <span className="text-xs text-[color:var(--moss)]">
+              活動前（「⋯」→ 出席 で手動記録可）
+            </span>
+          )}
+        </div>
+
+        {actionError && (
+          <div role="alert" className="oa-banner-error p-3 text-xs font-medium">
+            {actionError}
+          </div>
+        )}
+        {actionNotice && (
+          <div role="status" className="oa-banner-ok p-3 text-xs font-medium">
+            {actionNotice}
+          </div>
+        )}
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[color:color-mix(in_srgb,var(--ink)_12%,transparent)] text-xs text-[color:var(--moss)]">
+                <th className="py-2.5 pr-4 font-medium">メンバー</th>
+                <th className="py-2.5 pr-4 font-medium">メールアドレス</th>
+                <th className="py-2.5 pr-4 font-medium">区分</th>
+                <th className="py-2.5 pr-4 font-medium">対象回の状況</th>
+                <th className="py-2.5 pr-4 font-medium text-right">出席率</th>
+                <th className="py-2.5 font-medium text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[color:color-mix(in_srgb,var(--ink)_8%,transparent)] text-sm">
+              {members.map((m) => {
+                const stat = summaryMap.get(m.uid);
+                const rec = selectedSessionRecordByUid.get(m.uid);
+                const statusInfo = rec ? SESSION_STATUS_TEXT[rec.status] : null;
+                const isMenuOpen = openMenu?.uid === m.uid;
+                const isBusy = menuBusyUid === m.uid;
+
+                return (
+                  <tr key={m.uid} className="hover:bg-white/60 transition-colors">
+                    <td className="py-3 pr-4 whitespace-nowrap">
+                      <div className="flex items-center gap-3">
+                        <MemberAvatar member={m} />
+                        <div className="min-w-0">
+                          <div className="font-medium text-[color:var(--ink)]">{m.displayName}</div>
+                          {m.label && <div className="text-xs text-[color:var(--moss)]">{m.label}</div>}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="py-3 pr-4 text-xs font-mono text-[color:var(--moss)] whitespace-nowrap">
+                      {m.email}
+                    </td>
+                    <td className="py-3 pr-4 text-xs whitespace-nowrap">
+                      {m.role === 'owner' ? (
+                        <span className="font-semibold text-[color:var(--leaf)]">親アカウント</span>
+                      ) : (
+                        <span className="text-[color:var(--moss)]">メンバー</span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 text-xs whitespace-nowrap">
+                      {statusInfo ? (
+                        <span className={statusInfo.className}>{statusInfo.label}</span>
+                      ) : (
+                        <span className="text-[color:color-mix(in_srgb,var(--ink)_45%,transparent)]">
+                          {selectedSessionId ? '未記録' : '—'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 pr-4 text-right font-mono tabular-nums whitespace-nowrap">
+                      <span className="font-semibold text-[color:var(--ink)]">
+                        {stat?.attendanceRate ?? 0}%
+                      </span>
+                    </td>
+                    <td className="py-3 text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        data-member-menu-trigger={m.uid}
+                        aria-label={`${m.displayName} の操作メニュー`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        onClick={(e) => toggleMemberMenu(m.uid, e.currentTarget)}
+                        className="inline-flex items-center justify-center w-8 h-8 rounded-lg text-[color:var(--moss)] hover:text-[color:var(--ink)] hover:bg-[color:color-mix(in_srgb,var(--ink)_8%,transparent)] transition-colors disabled:opacity-45"
+                      >
+                        <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* 2. Owner Setup & Environment Checklist (Makes side setup clear & effortless) */}
+      <section
+        aria-label="導入設定・動作チェック"
+        data-testid="owner-setup-guide"
+        className="oa-surface p-5 sm:p-6 space-y-3.5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="flex items-start gap-2.5">
+            <Settings className="w-5 h-5 text-[color:var(--leaf)] mt-0.5 shrink-0" aria-hidden="true" />
+            <div>
+              <h2 className="text-base font-bold text-[color:var(--ink)]">
+                運用開始前の設定チェックリスト（管理者向け）
+              </h2>
+              <p className="text-xs text-[color:var(--moss)] mt-0.5">
+                ご利用前に以下の項目を確認すると、部員のGoogleログインと招待運用をすぐ開始できます。
+              </p>
+            </div>
+          </div>
+          {isDemoMode && (
+            <span className="text-xs font-mono text-[color:var(--warn)] whitespace-nowrap">
+              現在デモモードで表示中
+            </span>
+          )}
+        </div>
+
+        <div className="grid md:grid-cols-3 gap-3 text-xs">
+          <div className="oa-surface-soft p-3.5 space-y-2">
+            <div className="font-bold text-[color:var(--ink)] flex items-center justify-between gap-2">
+              <span>1. 承認済みドメイン設定</span>
+              <span className="text-[color:var(--warn)] font-mono">要確認</span>
+            </div>
+            <p className="text-[color:var(--moss)] leading-relaxed">
+              Firebase Console → Authentication → Settings → 「承認済みドメイン」に{' '}
+              <code className="font-mono text-[color:var(--ink)]">1attend.max7.work</code>{' '}
+              が登録されているか確認してください（未登録だと本番ドメインでのGoogleログインが拒否されます）。
+            </p>
+            <button
+              type="button"
+              onClick={() => void handleCopy('1attend.max7.work', 'setup-domain')}
+              className="oa-btn-secondary inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] whitespace-nowrap"
+            >
+              {copiedKey === 'setup-domain' ? (
+                <>
+                  <Check className="w-3 h-3 text-[color:var(--leaf)]" aria-hidden="true" />
+                  ドメインをコピー済
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" aria-hidden="true" />
+                  1attend.max7.work をコピー
+                </>
+              )}
+            </button>
+          </div>
+
+          <div className="oa-surface-soft p-3.5 space-y-2">
+            <div className="font-bold text-[color:var(--ink)] flex items-center justify-between gap-2">
+              <span>2. 自動メール送信（任意）</span>
+              <span
+                className={
+                  emailConfigured
+                    ? 'text-[color:var(--leaf)] font-mono'
+                    : 'text-[color:var(--warn)] font-mono'
+                }
+              >
+                {emailConfigured ? '設定済' : '未設定'}
+              </span>
+            </div>
+            <p className="text-[color:var(--moss)] leading-relaxed">
+              {emailConfigured
+                ? 'メール自動送信が有効です。個別招待の発行と同時に招待コード付きメールが届きます。'
+                : 'サーバー環境変数に RESEND_API_KEY（または SMTP_HOST / SMTP_USER / SMTP_PASS）を設定すると招待メールが自動送信されます。未設定のままでも招待QR・URLですぐ参加できます。'}
+            </p>
+          </div>
+
+          <div className="oa-surface-soft p-3.5 space-y-2">
+            <div className="font-bold text-[color:var(--ink)] flex items-center justify-between gap-2">
+              <span>3. QR読み取りと手動フォールバック</span>
+              <span className="text-[color:var(--leaf)] font-mono">利用可</span>
+            </div>
+            <p className="text-[color:var(--moss)] leading-relaxed">
+              iPhone等ではカメラ許可を「許可」にしてスキャンしてください。カメラが使えない端末がある場合でも、URL・コード手入力または上のメンバー行「⋯」→「出席」ですぐ記録できます。
+            </p>
+          </div>
+        </div>
+      </section>
+
+      {/* 3. Group Invitation QR Code Section */}
       <section
         aria-label="招待用QRコード"
         className="oa-surface p-6 space-y-5"
@@ -288,7 +699,7 @@ export function MemberManagementPanel() {
                 招待用QRコードで部員を追加
               </h2>
               <p className="text-xs text-[color:var(--moss)] mt-0.5">
-                練習会場でこのQRコードを生徒がスキャン（または招待リンクを開く）するだけで安全にクラスへ参加できます。
+                練習会場でこのQRコードをメンバーがスキャン（または招待リンクを開く）するだけで安全にクラスへ参加できます。
               </p>
             </div>
           </div>
@@ -474,7 +885,7 @@ export function MemberManagementPanel() {
         </div>
       </section>
 
-      {/* 2. Email Invitation Section */}
+      {/* 4. Email Invitation Section */}
       <section className="oa-surface p-6 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="flex items-start gap-2.5">
@@ -500,7 +911,7 @@ export function MemberManagementPanel() {
         <form onSubmit={handleInviteSubmit} className="grid sm:grid-cols-12 gap-3 items-end">
           <div className="sm:col-span-5">
             <label htmlFor="invite-email" className="block text-xs font-medium text-[color:var(--moss)] mb-1">
-              生徒のGoogleメールアドレス
+              メンバーのGoogleメールアドレス
             </label>
             <input
               id="invite-email"
@@ -586,7 +997,7 @@ export function MemberManagementPanel() {
                   </div>
                 </div>
                 <p className="text-xs text-[color:var(--moss)]">
-                  生徒が左の個別招待QRを読み取るか、アプリに同じGoogleアカウントでログインして認証コードを入力するとメンバーに追加されます。
+                  相手が左の個別招待QRを読み取るか、アプリに同じGoogleアカウントでログインして認証コードを入力するとメンバーに追加されます。
                 </p>
                 <div className="flex flex-wrap items-center gap-2">
                   <a
@@ -719,91 +1130,14 @@ export function MemberManagementPanel() {
         )}
       </section>
 
-      {/* 3. Active Members Table */}
-      <section className="oa-surface p-6 space-y-4">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-base font-bold text-[color:var(--ink)]">
-              参加メンバー一覧（{members.length}名）
-            </h2>
-            <p className="text-xs text-[color:var(--moss)]">
-              出席率のリアルタイム確認と、メンバーの削除を行えます。
-            </p>
-          </div>
-        </div>
-
-        {actionError && (
-          <div role="alert" className="oa-banner-error p-3 text-sm">
-            {actionError}
-          </div>
-        )}
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[color:color-mix(in_srgb,var(--ink)_12%,transparent)] text-xs text-[color:var(--moss)]">
-                <th className="py-2.5 pr-4 font-medium">氏名</th>
-                <th className="py-2.5 pr-4 font-medium">メールアドレス</th>
-                <th className="py-2.5 pr-4 font-medium">区分</th>
-                <th className="py-2.5 pr-4 font-medium text-right">出席率</th>
-                <th className="py-2.5 font-medium text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[color:color-mix(in_srgb,var(--ink)_8%,transparent)] text-sm">
-              {members.map((m) => {
-                const stat = summaryMap.get(m.uid);
-                return (
-                  <tr key={m.uid} className="hover:bg-white/60">
-                    <td className="py-3 pr-4 whitespace-nowrap">
-                      <div className="font-medium text-[color:var(--ink)]">{m.displayName}</div>
-                      {m.label && <div className="text-xs text-[color:var(--moss)]">{m.label}</div>}
-                    </td>
-                    <td className="py-3 pr-4 text-xs font-mono text-[color:var(--moss)] whitespace-nowrap">
-                      {m.email}
-                    </td>
-                    <td className="py-3 pr-4 text-xs whitespace-nowrap">
-                      {m.role === 'owner' ? (
-                        <span className="font-semibold text-[color:var(--leaf)]">親アカウント</span>
-                      ) : (
-                        <span className="text-[color:var(--moss)]">メンバー</span>
-                      )}
-                    </td>
-                    <td className="py-3 pr-4 text-right font-mono tabular-nums whitespace-nowrap">
-                      <span className="font-semibold text-[color:var(--ink)]">
-                        {stat?.attendanceRate ?? 0}%
-                      </span>
-                    </td>
-                    <td className="py-3 text-right whitespace-nowrap">
-                      {m.role === 'owner' ? (
-                        <span className="text-xs text-[color:color-mix(in_srgb,var(--ink)_45%,transparent)]">管理者</span>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveMember(m.uid)}
-                          aria-label={`${m.displayName} をグループから削除`}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[color:var(--error)] hover:bg-[color:color-mix(in_srgb,var(--error)_10%,white)] rounded-md transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          削除
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* 4. Ownership Transfer Section (Owner Only) */}
+      {/* 5. Ownership Transfer Section (Owner Only) */}
       <section className="oa-surface p-6 space-y-4">
         <div className="flex items-center gap-2.5">
           <ArrowRightLeft className="w-5 h-5 text-[color:var(--warn)]" aria-hidden="true" />
           <div>
             <h2 className="text-base font-bold text-[color:var(--ink)]">グループの親アカウント権限を譲渡</h2>
             <p className="text-xs text-[color:var(--moss)]">
-              顧問の異動や部長の交代時に、別の認証済みメンバーへ親アカウント権限（メンバー管理・QR配信・CSV出力・削除権限）を引き継ぎます。
+              顧問の異動や代表の交代時に、別の認証済みメンバーへ親アカウント権限（メンバー管理・QR配信・CSV出力・削除権限）を引き継ぎます。
             </p>
           </div>
         </div>
@@ -828,7 +1162,7 @@ export function MemberManagementPanel() {
 
         {transferableMembers.length === 0 ? (
           <p className="text-xs text-[color:var(--moss)]">
-            譲渡先となる他の参加メンバーがいません。先に部員または新しい管理者を招待してください。
+            譲渡先となる他の参加メンバーがいません。先にメンバーを招待してください。
           </p>
         ) : (
           <form onSubmit={handleTransferOwnership} className="grid sm:grid-cols-12 gap-3 items-end">
@@ -876,6 +1210,173 @@ export function MemberManagementPanel() {
         )}
       </section>
 
+      {/* Portal Horizontal 3-Dot Action Menu */}
+      {openMenu &&
+        activeMenuMember &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuPopoverRef}
+            role="menu"
+            aria-label={`${activeMenuMember.displayName} の操作メニュー`}
+            style={{
+              position: 'fixed',
+              right: `${openMenu.right}px`,
+              ...(openMenu.openUpward
+                ? { bottom: `${window.innerHeight - openMenu.top}px` }
+                : { top: `${openMenu.top}px` }),
+              zIndex: 60,
+            }}
+            className="w-52 oa-surface bg-white/98 shadow-lg py-1.5 border border-[color:color-mix(in_srgb,var(--ink)_14%,transparent)]"
+          >
+            {/* Top group (2 rows): 出席 / 出席を取り消し */}
+            <div className="py-0.5">
+              <button
+                type="button"
+                role="menuitem"
+                data-action="mark-present"
+                onClick={() => void handleMarkPresent(activeMenuMember)}
+                className="w-full px-3.5 py-2 text-left text-xs font-medium text-[color:var(--ink)] hover:bg-[color:color-mix(in_srgb,var(--leaf)_10%,white)] flex items-center gap-2 transition-colors"
+              >
+                <CheckCircle2 className="w-4 h-4 text-[color:var(--leaf)] shrink-0" aria-hidden="true" />
+                <span>出席</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                data-action="cancel-attendance"
+                disabled={!activeMenuAttended}
+                aria-disabled={!activeMenuAttended}
+                onClick={() => void handleCancelAttendance(activeMenuMember)}
+                className={`w-full px-3.5 py-2 text-left text-xs font-medium flex items-center gap-2 transition-colors ${
+                  activeMenuAttended
+                    ? 'text-[color:var(--ink)] hover:bg-[color:color-mix(in_srgb,var(--warn)_12%,white)]'
+                    : 'text-[color:color-mix(in_srgb,var(--ink)_35%,transparent)] opacity-50 cursor-not-allowed'
+                }`}
+              >
+                <RotateCcw
+                  className={`w-4 h-4 shrink-0 ${
+                    activeMenuAttended ? 'text-[color:var(--warn)]' : ''
+                  }`}
+                  aria-hidden="true"
+                />
+                <span>出席を取り消し</span>
+              </button>
+            </div>
+
+            {/* Bottom action: 削除 */}
+            <div className="mt-1 pt-1 border-t border-[color:color-mix(in_srgb,var(--ink)_10%,transparent)]">
+              <button
+                type="button"
+                role="menuitem"
+                data-action="remove-member"
+                disabled={activeMenuIsOwner}
+                aria-disabled={activeMenuIsOwner}
+                onClick={() => {
+                  setOpenMenu(null);
+                  if (!activeMenuIsOwner) {
+                    setConfirmDeleteMember(activeMenuMember);
+                  }
+                }}
+                className={`w-full px-3.5 py-2 text-left text-xs font-medium flex items-center gap-2 transition-colors ${
+                  activeMenuIsOwner
+                    ? 'text-[color:color-mix(in_srgb,var(--ink)_35%,transparent)] opacity-50 cursor-not-allowed'
+                    : 'text-[color:var(--error)] hover:bg-[color:color-mix(in_srgb,var(--error)_10%,white)]'
+                }`}
+              >
+                <Trash2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>{activeMenuIsOwner ? '削除（親アカウント不可）' : '削除'}</span>
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* Delete Member Confirmation Modal */}
+      <AnimatePresence>
+        {confirmDeleteMember && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="fixed inset-0 z-50 bg-[#0d1b1b]/50 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="confirm-delete-member-title"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: 8 }}
+              transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
+              className="oa-surface bg-white/95 max-w-md w-full p-6 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle
+                    className="w-5 h-5 text-[color:var(--error)] shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <h2
+                      id="confirm-delete-member-title"
+                      className="text-base font-bold text-[color:var(--ink)]"
+                    >
+                      メンバーを削除しますか？
+                    </h2>
+                    <p className="text-xs text-[color:var(--moss)] mt-1 leading-relaxed">
+                      「{confirmDeleteMember.displayName}」をグループ「{activeGroup.name}」から削除します。削除後は出席QRコードのスキャンができなくなります。
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="閉じる"
+                  disabled={deletingMember}
+                  onClick={() => setConfirmDeleteMember(null)}
+                  className="p-1.5 text-[color:var(--moss)] hover:text-[color:var(--ink)] rounded-lg shrink-0"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+
+              <div className="oa-surface-soft p-3 flex items-center gap-3">
+                <MemberAvatar member={confirmDeleteMember} />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-[color:var(--ink)] truncate">
+                    {confirmDeleteMember.displayName}
+                  </div>
+                  <div className="text-xs font-mono text-[color:var(--moss)] truncate">
+                    {confirmDeleteMember.email}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={deletingMember}
+                  onClick={() => setConfirmDeleteMember(null)}
+                  className="oa-btn-secondary px-4 py-2 text-xs whitespace-nowrap"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingMember}
+                  onClick={() => void handleConfirmDeleteMember()}
+                  className="oa-btn-danger px-4 py-2 text-xs whitespace-nowrap"
+                >
+                  {deletingMember ? '削除中...' : '削除する'}
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Large Group Join QR Modal */}
       <AnimatePresence>
         {showLargeJoinQr && groupJoinToken && (
@@ -893,7 +1394,7 @@ export function MemberManagementPanel() {
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
               className="oa-surface bg-white/95 max-w-md w-full p-6 flex flex-col items-center text-center space-y-4"
             >
               <div className="w-full flex items-center justify-between gap-3">
@@ -916,7 +1417,7 @@ export function MemberManagementPanel() {
               />
               <div className="text-xs text-[color:var(--moss)] space-y-1">
                 <p>
-                  生徒がホーム画面の「QRを読み取る」またはスマホカメラからスキャンしてグループに参加できます。
+                  メンバーがホーム画面の「QRを読み取る」またはスマホカメラからスキャンしてグループに参加できます。
                 </p>
                 <p className="font-mono">
                   招待トークン: <strong className="text-[color:var(--ink)]">{groupJoinToken.joinToken}</strong>
@@ -947,7 +1448,7 @@ export function MemberManagementPanel() {
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: 8 }}
-              transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ duration: 0.16, ease: EASE_OUT_EXPO }}
               className="oa-surface bg-white/95 max-w-sm w-full p-6 flex flex-col items-center text-center space-y-4"
             >
               <div className="w-full flex items-center justify-between gap-3">

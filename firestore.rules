@@ -89,7 +89,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'groupId', 'groupOwnerId', 'email', 'displayName',
-          'label', 'role', 'inviteId', 'joinedAt', 'updatedAt'
+          'label', 'role', 'inviteId', 'photoURL', 'joinedAt', 'updatedAt'
         ]) &&
         data.uid == memberId &&
         isValidId(data.uid) &&
@@ -101,6 +101,7 @@ service cloud.firestore {
         data.label is string && data.label.size() <= 60 &&
         data.role in ['owner', 'member'] &&
         isValidId(data.inviteId) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500 && (data.photoURL == '' || data.photoURL.matches('^https://.*')))) &&
         data.joinedAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -412,12 +413,12 @@ service cloud.firestore {
               ) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['role', 'groupOwnerId', 'updatedAt'])
             ) ||
-            // Action 3: Member updates own displayName
+            // Action 3: Member updates own displayName or photoURL
             (
               request.auth.uid == memberId &&
               incoming().role == existing().role &&
               incoming().groupOwnerId == existing().groupOwnerId &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
             )
           );
 
@@ -498,7 +499,14 @@ service cloud.firestore {
       // Attendance Records
       match /attendance/{attendanceId} {
         allow get: if isValidId(groupId) && isValidAttendanceDocId(attendanceId) && isVerifiedUser() && (
-          resource.data.uid == request.auth.uid || isGroupOwner(groupId)
+          isGroupOwner(groupId) ||
+          (
+            isGroupMember(groupId) &&
+            (
+              (resource != null && resource.data.uid == request.auth.uid) ||
+              (resource == null && attendanceId.matches('^.+_' + request.auth.uid + '$'))
+            )
+          )
         );
         allow list: if isVerifiedUser() && (
           resource.data.groupOwnerId == request.auth.uid ||

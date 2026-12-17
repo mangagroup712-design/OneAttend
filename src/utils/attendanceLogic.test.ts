@@ -290,6 +290,24 @@ test('formatAppError translates FirestoreErrorInfo JSON and permission errors cl
   );
   assert.match(formatAppError(inviteErr), /別のメールアドレス宛て/);
 
+  const sessionErr = new Error(
+    JSON.stringify({
+      error: 'FirebaseError: Missing or insufficient permissions.',
+      operationType: 'get',
+      path: 'groups/g1/sessions/s1',
+    }),
+  );
+  assert.match(formatAppError(sessionErr), /出席記録の権限確認/);
+
+  const attendanceErr = new Error(
+    JSON.stringify({
+      error: 'Missing or insufficient permissions.',
+      operationType: 'get',
+      path: 'groups/g1/attendance/s1_u1',
+    }),
+  );
+  assert.match(formatAppError(attendanceErr), /出席記録の権限確認/);
+
   assert.match(formatAppError(new Error('Missing or insufficient permissions.')), /アクセス権限が不足/);
   assert.equal(formatAppError(new Error('通常のエラーメッセージ')), '通常のエラーメッセージ');
 });

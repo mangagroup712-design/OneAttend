@@ -136,6 +136,10 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
         "joinedAt": {
           "type": "string",
           "format": "date-time"

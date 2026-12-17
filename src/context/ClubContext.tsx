@@ -29,7 +29,9 @@ import {
   checkInWithQrInFirestore,
   closeSessionInFirestore,
   createGroupInFirestore,
+  createManualAttendanceSessionInFirestore,
   createOrRotateGroupJoinTokenInFirestore,
+  deleteAttendanceByOwnerInFirestore,
   ensureMembershipIndexInFirestore,
   fetchInviteByIdInFirestore,
   inviteMemberInFirestore,
@@ -50,6 +52,7 @@ import {
   subscribeMyMemberProfile,
   subscribeOwnedGroups,
   subscribeUserMemberships,
+  syncMyMemberProfileInFirestore,
   transferOwnershipInFirestore,
   updateGroupJoinTokenInFirestore,
   upsertAttendanceByOwnerInFirestore,
@@ -132,6 +135,8 @@ interface ClubContextValue {
     status: AttendanceStatus,
     note: string,
   ) => Promise<void>;
+  markMemberPresent: (member: GroupMember, targetSessionId?: string) => Promise<string>;
+  cancelMemberAttendance: (sessionId: string, memberUid: string) => Promise<void>;
 }
 
 const ClubContext = createContext<ClubContextValue | null>(null);
@@ -489,6 +494,14 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     };
   }, [isDemoMode, authReady, fbUid, fbActiveGroupId, fbActiveMyMember, fbIsOwner]);
 
+  // Keep signed-in member Google displayName & photoURL synced
+  useEffect(() => {
+    if (isDemoMode || !authReady || !firebaseUser || !fbActiveGroupId || !fbActiveMyMember) {
+      return;
+    }
+    void syncMyMemberProfileInFirestore(fbActiveGroupId, firebaseUser, fbActiveMyMember);
+  }, [isDemoMode, authReady, firebaseUser, fbActiveGroupId, fbActiveMyMember]);
+
   // Derived active persona / state
   const activeUser: UserProfile | null = useMemo(() => {
     if (!isDemoMode) return firebaseUser;
@@ -745,6 +758,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         label: '代表・顧問',
         role: 'owner',
         inviteId: 'owner_bootstrap',
+        photoURL: activeUser.photoURL,
         joinedAtMs: now,
         updatedAtMs: now,
       };
@@ -934,6 +948,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
           label: invite.label || '',
           role: 'member',
           inviteId: invite.inviteId,
+          photoURL: activeUser.photoURL,
           joinedAtMs: now,
           updatedAtMs: now,
         };
@@ -1100,6 +1115,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
         label: '',
         role: 'member',
         inviteId: tokenDoc.joinToken,
+        photoURL: activeUser.photoURL,
         joinedAtMs: now,
         updatedAtMs: now,
       };
@@ -1536,6 +1552,116 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     [activeGroup, isOwner, activeUser, isDemoMode],
   );
 
+  const markMemberPresent = useCallback(
+    async (member: GroupMember, targetSessionId?: string): Promise<string> => {
+      if (!activeGroup || !isOwner || !activeUser) {
+        throw new Error('親アカウントのみ手動出席を登録できます。');
+      }
+      const now = Date.now();
+      const d = new Date(now);
+      let targetSession =
+        (targetSessionId ? sessions.find((s) => s.sessionId === targetSessionId) : undefined) ??
+        sessions.find((s) => s.status === 'active') ??
+        sessions[0] ??
+        null;
+
+      if (!targetSession) {
+        const manualTitle = `手動出席 (${d.getMonth() + 1}/${d.getDate()})`;
+        if (!isDemoMode) {
+          targetSession = await createManualAttendanceSessionInFirestore(
+            activeGroup,
+            activeUser.uid,
+            manualTitle,
+          );
+        } else {
+          const newSessionId = generateSafeId('sess');
+          const createdSession: AttendanceSession = {
+            sessionId: newSessionId,
+            groupId: activeGroup.groupId,
+            groupOwnerId: activeUser.uid,
+            title: manualTitle,
+            dateKey: formatDateKey(d),
+            status: 'closed',
+            activeToken: generateSecurityToken(8),
+            previousToken: '',
+            tokenExpiresAtMs: now + 60_000,
+            rotationSeconds: 30,
+            lateAfterMs: 0,
+            requireLocation: false,
+            locationLat: 35.0,
+            locationLng: 139.0,
+            locationRadiusMeters: 150,
+            createdAtMs: now,
+            updatedAtMs: now,
+          };
+          targetSession = createdSession;
+          const attendanceId = `${createdSession.sessionId}_${member.uid}`;
+          const newRec: AttendanceRecord = {
+            attendanceId,
+            groupId: activeGroup.groupId,
+            groupOwnerId: activeUser.uid,
+            sessionId: createdSession.sessionId,
+            sessionTitle: createdSession.title,
+            dateKey: createdSession.dateKey,
+            uid: member.uid,
+            memberName: member.displayName,
+            memberEmail: member.email,
+            status: 'present',
+            method: 'owner_edit',
+            scannedToken: '',
+            note: '手動出席（管理者）',
+            scannedAtMs: now,
+            updatedAtMs: now,
+          };
+          setDemoState((prev) => ({
+            ...prev,
+            groups: prev.groups.map((g) =>
+              g.groupId === activeGroup.groupId
+                ? { ...g, totalSessions: g.totalSessions + 1, updatedAtMs: now }
+                : g,
+            ),
+            sessionsByGroup: {
+              ...prev.sessionsByGroup,
+              [activeGroup.groupId]: [createdSession, ...(prev.sessionsByGroup[activeGroup.groupId] ?? [])],
+            },
+            recordsByGroup: {
+              ...prev.recordsByGroup,
+              [activeGroup.groupId]: [newRec, ...(prev.recordsByGroup[activeGroup.groupId] ?? [])],
+            },
+          }));
+          return createdSession.sessionId;
+        }
+      }
+
+      await upsertAttendance(targetSession, member, 'present', '手動出席（管理者）');
+      return targetSession.sessionId;
+    },
+    [activeGroup, isOwner, activeUser, sessions, isDemoMode, upsertAttendance],
+  );
+
+  const cancelMemberAttendance = useCallback(
+    async (sessionId: string, memberUid: string): Promise<void> => {
+      if (!activeGroup || !isOwner || !activeUser) {
+        throw new Error('親アカウントのみ出席を取り消せます。');
+      }
+      if (!isDemoMode) {
+        await deleteAttendanceByOwnerInFirestore(activeGroup.groupId, sessionId, memberUid);
+        return;
+      }
+      const targetAttendanceId = `${sessionId}_${memberUid}`;
+      setDemoState((prev) => ({
+        ...prev,
+        recordsByGroup: {
+          ...prev.recordsByGroup,
+          [activeGroup.groupId]: (prev.recordsByGroup[activeGroup.groupId] ?? []).filter(
+            (r) => r.attendanceId !== targetAttendanceId && !(r.sessionId === sessionId && r.uid === memberUid),
+          ),
+        },
+      }));
+    },
+    [activeGroup, isOwner, activeUser, isDemoMode],
+  );
+
   const value: ClubContextValue = {
     authReady,
     isDemoMode,
@@ -1584,6 +1710,8 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     closeSession,
     checkInWithQr,
     upsertAttendance,
+    markMemberPresent,
+    cancelMemberAttendance,
   };
 
   return <ClubContext.Provider value={value}>{children}</ClubContext.Provider>;

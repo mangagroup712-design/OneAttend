@@ -89,7 +89,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'groupId', 'groupOwnerId', 'email', 'displayName',
-          'label', 'role', 'inviteId', 'joinedAt', 'updatedAt'
+          'label', 'role', 'inviteId', 'photoURL', 'joinedAt', 'updatedAt'
         ]) &&
         data.uid == memberId &&
         isValidId(data.uid) &&
@@ -101,6 +101,7 @@ service cloud.firestore {
         data.label is string && data.label.size() <= 60 &&
         data.role in ['owner', 'member'] &&
         isValidId(data.inviteId) &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500 && (data.photoURL == '' || data.photoURL.matches('^https://.*')))) &&
         data.joinedAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -209,6 +210,30 @@ service cloud.firestore {
         data.scannedToken is string && data.scannedToken.size() <= 32 &&
         data.note is string && data.note.size() <= 200 &&
         data.scannedAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupJoinToken(data, joinToken) {
+      return data.keys().hasAll([
+          'joinToken', 'groupId', 'groupName', 'groupOwnerId',
+          'enabled', 'allowedDomain', 'createdAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'joinToken', 'groupId', 'groupName', 'groupOwnerId',
+          'enabled', 'allowedDomain', 'createdAt', 'expiresAt', 'updatedAt'
+        ]) &&
+        data.joinToken == joinToken &&
+        isValidId(data.joinToken) &&
+        data.joinToken.size() >= 12 && data.joinToken.size() <= 32 &&
+        data.joinToken.matches('^[A-Z0-9]+$') &&
+        isValidId(data.groupId) &&
+        data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 80 &&
+        isValidId(data.groupOwnerId) &&
+        data.enabled is bool &&
+        data.allowedDomain is string && data.allowedDomain.size() <= 120 &&
+        (data.allowedDomain == '' || data.allowedDomain.matches('^[a-z0-9.-]+\\.[a-z]{2,}$')) &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp &&
         data.updatedAt is timestamp;
     }
 
@@ -338,6 +363,23 @@ service cloud.firestore {
               get(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.email == userEmailLower() &&
               getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.status == 'accepted' &&
               getAfter(/databases/$(database)/documents/invites/$(incoming().inviteId)).data.acceptedByUid == request.auth.uid
+            ) ||
+            // Action 3: Verified user joins via active Group Invite QR Token
+            (
+              incoming().role == 'member' &&
+              incoming().inviteId != 'owner_bootstrap' &&
+              incoming().groupOwnerId == groupDoc(groupId).data.ownerId &&
+              exists(/databases/$(database)/documents/groupJoinTokens/$(incoming().inviteId)) &&
+              get(/databases/$(database)/documents/groupJoinTokens/$(incoming().inviteId)).data.groupId == groupId &&
+              get(/databases/$(database)/documents/groupJoinTokens/$(incoming().inviteId)).data.enabled == true &&
+              request.time <= get(/databases/$(database)/documents/groupJoinTokens/$(incoming().inviteId)).data.expiresAt &&
+              (
+                get(/databases/$(database)/documents/groupJoinTokens/$(incoming().inviteId)).data.allowedDomain == '' ||
+                (
+                  userEmailLower().split('@').size() == 2 &&
+                  userEmailLower().split('@')[1] == get(/databases/$(database)/documents/groupJoinTokens/$(incoming().inviteId)).data.allowedDomain
+                )
+              )
             )
           );
 
@@ -371,12 +413,12 @@ service cloud.firestore {
               ) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['role', 'groupOwnerId', 'updatedAt'])
             ) ||
-            // Action 3: Member updates own displayName
+            // Action 3: Member updates own displayName or photoURL
             (
               request.auth.uid == memberId &&
               incoming().role == existing().role &&
               incoming().groupOwnerId == existing().groupOwnerId &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+              incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'updatedAt'])
             )
           );
 
@@ -457,7 +499,14 @@ service cloud.firestore {
       // Attendance Records
       match /attendance/{attendanceId} {
         allow get: if isValidId(groupId) && isValidAttendanceDocId(attendanceId) && isVerifiedUser() && (
-          resource.data.uid == request.auth.uid || isGroupOwner(groupId)
+          isGroupOwner(groupId) ||
+          (
+            isGroupMember(groupId) &&
+            (
+              (resource != null && resource.data.uid == request.auth.uid) ||
+              (resource == null && attendanceId.matches('^.+_' + request.auth.uid + '$'))
+            )
+          )
         );
         allow list: if isVerifiedUser() && (
           resource.data.groupOwnerId == request.auth.uid ||
@@ -597,6 +646,42 @@ service cloud.firestore {
         );
 
       allow delete: if isVerifiedUser() && isValidId(inviteId) && isGroupOwner(existing().groupId);
+    }
+
+    // Group Invite QR Tokens (unguessable random token doc IDs, zero PII)
+    match /groupJoinTokens/{joinToken} {
+      allow get: if isValidId(joinToken) && isVerifiedUser();
+      allow list: if isVerifiedUser() && resource.data.groupOwnerId == request.auth.uid;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(joinToken) &&
+        isValidGroupJoinToken(incoming(), joinToken) &&
+        isGroupOwner(incoming().groupId) &&
+        incoming().groupOwnerId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().expiresAt > request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser() &&
+        isValidId(joinToken) &&
+        isValidGroupJoinToken(incoming(), joinToken) &&
+        isGroupOwner(existing().groupId) &&
+        incoming().joinToken == existing().joinToken &&
+        incoming().groupId == existing().groupId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().groupOwnerId == existing().groupOwnerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'allowedDomain', 'expiresAt', 'groupName', 'updatedAt'])
+          ) ||
+          (
+            incoming().groupOwnerId == groupDocAfter(existing().groupId).data.ownerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['groupOwnerId', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(joinToken) && isGroupOwner(existing().groupId);
     }
   }
 }

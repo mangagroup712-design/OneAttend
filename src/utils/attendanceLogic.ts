@@ -441,6 +441,9 @@ export function formatAppError(err: unknown, fallback = '処理に失敗しま�
     if (p.startsWith('groupJoinTokens/')) {
       return '招待用QRコードの確認権限がありません。Googleアカウントでログインした状態で再度お試しください。';
     }
+    if (p.includes('/sessions/') || p.includes('/attendance/')) {
+      return '出席記録の権限確認に失敗しました。クラスに正しく参加しているか、ログイン中のGoogleアカウントをご確認ください。';
+    }
     if (p.includes('/members/') || p.startsWith('groups/')) {
       return 'クラス参加の権限確認に失敗しました。有効な招待リンク・招待QRコードか、許可ドメイン制限をご確認ください。';
     }

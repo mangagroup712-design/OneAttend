@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronUp,
   ClipboardPaste,
-  ImageUp,
   KeyRound,
   Loader2,
   Mail,
@@ -29,11 +28,12 @@ import {
   parseAnyQrPayload,
 } from '../utils/attendanceLogic';
 import {
+  attachStreamAndPlay,
   createQrBarcodeDetector,
-  decodeQrFromImageFile,
   decodeQrFromVideoFrame,
   formatCameraErrorMessage,
   openCameraStream,
+  primeInlineVideoElement,
 } from '../utils/qrScanner';
 import { StatusIndicator } from './StatusBadge';
 
@@ -71,16 +71,15 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   // Camera & QR scanner state
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanTimerRef = useRef<number | null>(null);
+  const cameraSessionIdRef = useRef<number>(0);
   const processingScanRef = useRef(false);
   const lastIgnoredQrRef = useRef<{ value: string; at: number } | null>(null);
   const autoDeepLinkKeyRef = useRef<string | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraOpening, setCameraOpening] = useState(false);
-  const [decodingImage, setDecodingImage] = useState(false);
   const [scanHint, setScanHint] = useState<string | null>(null);
   const [showManualPanel, setShowManualPanel] = useState(false);
   const [manualInput, setManualInput] = useState('');
@@ -121,6 +120,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   const [inviteError, setInviteError] = useState<string | null>(null);
 
   const stopCamera = useCallback(() => {
+    cameraSessionIdRef.current += 1;
     if (scanTimerRef.current !== null) {
       window.clearTimeout(scanTimerRef.current);
       scanTimerRef.current = null;
@@ -130,6 +130,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
       streamRef.current = null;
     }
     if (videoRef.current) {
+      videoRef.current.pause();
       videoRef.current.srcObject = null;
     }
     setScanHint(null);
@@ -328,6 +329,16 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
   };
 
   const startCamera = async () => {
+    if (scanTimerRef.current !== null) {
+      window.clearTimeout(scanTimerRef.current);
+      scanTimerRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+
+    const sessionId = ++cameraSessionIdRef.current;
     setScanError(null);
     setScanHint(null);
     setScanSuccess(null);
@@ -336,84 +347,78 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
     lastIgnoredQrRef.current = null;
     setCameraOpening(true);
 
+    // Prime the already-mounted <video> synchronously during the tap gesture (required for iOS Safari 1-tap start)
+    if (videoRef.current) {
+      primeInlineVideoElement(videoRef.current);
+    }
+
     try {
       const stream = await openCameraStream();
+      if (cameraSessionIdRef.current !== sessionId) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+
       streamRef.current = stream;
       setCameraActive(true);
       setCameraOpening(false);
 
+      const video = videoRef.current;
+      if (video) {
+        await attachStreamAndPlay(video, stream);
+      }
+
+      if (cameraSessionIdRef.current !== sessionId || !streamRef.current) {
+        return;
+      }
+
       const detector = createQrBarcodeDetector();
 
       const scheduleNext = () => {
-        if (!streamRef.current) return;
+        if (!streamRef.current || cameraSessionIdRef.current !== sessionId) return;
         scanTimerRef.current = window.setTimeout(() => {
           void scanOnce();
         }, 110);
       };
 
       const scanOnce = async () => {
-        if (!streamRef.current) return;
-        const video = videoRef.current;
+        if (!streamRef.current || cameraSessionIdRef.current !== sessionId) return;
+        const activeVideo = videoRef.current;
         const canvas = canvasRef.current;
-        if (video && canvas && !processingScanRef.current && video.readyState >= 2) {
-          const decoded = await decodeQrFromVideoFrame(video, canvas, detector);
-          if (!streamRef.current) return;
-          if (decoded) {
-            const parsed = parseAnyQrPayload(decoded);
-            if (parsed) {
-              setScanHint(null);
-              await submitParsedQr(decoded, 'qr');
-              return;
-            }
-            // Non-OneAttend QR detected: notify gently without killing camera
-            const now = Date.now();
-            const last = lastIgnoredQrRef.current;
-            if (!last || last.value !== decoded || now - last.at > 2000) {
-              lastIgnoredQrRef.current = { value: decoded, at: now };
-              setScanHint('OneAttend以外のQRが映っています。招待QRまたは出席QRをかざしてください。');
+        if (activeVideo && canvas && !processingScanRef.current) {
+          if (activeVideo.paused && activeVideo.srcObject) {
+            void activeVideo.play().catch(() => {});
+          }
+          if (activeVideo.readyState >= 2) {
+            const decoded = await decodeQrFromVideoFrame(activeVideo, canvas, detector);
+            if (!streamRef.current || cameraSessionIdRef.current !== sessionId) return;
+            if (decoded) {
+              const parsed = parseAnyQrPayload(decoded);
+              if (parsed) {
+                setScanHint(null);
+                await submitParsedQr(decoded, 'qr');
+                return;
+              }
+              // Non-OneAttend QR detected: notify gently without killing camera
+              const now = Date.now();
+              const last = lastIgnoredQrRef.current;
+              if (!last || last.value !== decoded || now - last.at > 2000) {
+                lastIgnoredQrRef.current = { value: decoded, at: now };
+                setScanHint('OneAttend以外のQRが映っています。招待QRまたは出席QRをかざしてください。');
+              }
             }
           }
         }
         scheduleNext();
       };
 
-      requestAnimationFrame(() => {
-        const video = videoRef.current;
-        if (video) {
-          video.srcObject = stream;
-          void video.play().catch(() => {});
-        }
-        scheduleNext();
-      });
+      scheduleNext();
     } catch (err) {
+      if (cameraSessionIdRef.current !== sessionId) return;
       setCameraOpening(false);
+      setCameraActive(false);
       setScanError(formatCameraErrorMessage(err));
       setShowManualPanel(true);
-    }
-  };
-
-  const handleImageFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    stopCamera();
-    setScanError(null);
-    setScanHint(null);
-    setScanSuccess(null);
-    setJoinedClassBanner(null);
-    setDecodingImage(true);
-    try {
-      const decoded = await decodeQrFromImageFile(file);
-      if (!decoded) {
-        setScanError('画像からQRコードを検出できませんでした。QR全体が写った鮮明な画像をお試しください。');
-        return;
-      }
-      await submitParsedQr(decoded, 'qr');
-    } catch (err) {
-      setScanError(formatAppError(err, 'QR画像の読み取りに失敗しました。'));
-    } finally {
-      setDecodingImage(false);
     }
   };
 
@@ -781,16 +786,19 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             data-testid="camera-preview-square"
             className="w-56 sm:w-64 aspect-square bg-[color:var(--ink)] rounded-2xl overflow-hidden relative flex items-center justify-center border border-[color:color-mix(in_srgb,var(--ink)_20%,transparent)]"
           >
-            {cameraActive ? (
-              <video
-                ref={videoRef}
-                autoPlay
-                playsInline
-                muted
-                className="w-full h-full object-cover"
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center p-5 space-y-2.5 text-[color:var(--foam)]">
+            {/* Always-mounted video element so WebKit/iOS Safari binds stream & plays on 1st tap */}
+            <video
+              ref={videoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-150 ${
+                cameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            />
+
+            {!cameraActive && (
+              <div className="relative z-10 flex flex-col items-center justify-center p-5 space-y-2.5 text-[color:var(--foam)]">
                 <Camera className="w-9 h-9 text-[color:var(--lime)] opacity-85" aria-hidden="true" />
                 <span className="text-xs opacity-75 leading-relaxed">
                   {cameraOpening ? 'カメラを起動しています...' : 'カメラプレビュー（1:1）'}
@@ -818,9 +826,9 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
               </div>
             )}
 
-            {/* Processing Overlay while Joining, Decoding Image, or Checking In */}
+            {/* Processing Overlay while Joining or Checking In */}
             <AnimatePresence>
-              {(submittingScan || decodingImage) && (
+              {submittingScan && (
                 <motion.div
                   initial={{ opacity: 0 }}
                   animate={{ opacity: 1 }}
@@ -829,9 +837,7 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                   className="absolute inset-0 bg-[#0d1b1b]/80 backdrop-blur-xs flex flex-col items-center justify-center p-4 gap-2.5 text-[color:var(--foam)]"
                 >
                   <Loader2 className="w-7 h-7 text-[color:var(--lime)] animate-spin" aria-hidden="true" />
-                  <span className="text-xs font-semibold">
-                    {decodingImage ? '画像からQRを解析中...' : scanStatusLabel}
-                  </span>
+                  <span className="text-xs font-semibold">{scanStatusLabel}</span>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -849,21 +855,12 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
             <canvas ref={canvasRef} className="hidden" />
           </div>
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            onChange={(e) => void handleImageFileSelected(e)}
-            className="sr-only"
-            aria-label="QRコード画像ファイルを選択"
-          />
-
-          {/* Primary Read Action Button(s) */}
+          {/* Primary Read Action Button */}
           <div className="w-full flex flex-wrap items-center justify-center gap-2.5">
             {!cameraActive ? (
               <button
                 type="button"
-                disabled={cameraOpening || decodingImage}
+                disabled={cameraOpening || submittingScan}
                 onClick={startCamera}
                 className="oa-btn-primary inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm whitespace-nowrap shrink-0"
               >
@@ -880,16 +877,6 @@ export function HomeView({ onOneTapQr, onOpenManage }: HomeViewProps) {
                 カメラを停止
               </button>
             )}
-
-            <button
-              type="button"
-              disabled={decodingImage || submittingScan}
-              onClick={() => fileInputRef.current?.click()}
-              className="oa-btn-secondary inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-sm whitespace-nowrap shrink-0"
-            >
-              <ImageUp className="w-4 h-4 text-[color:var(--leaf)]" aria-hidden="true" />
-              画像からQRを読む
-            </button>
 
             {isDemoMode && anyActiveDemoSession && (
               <button

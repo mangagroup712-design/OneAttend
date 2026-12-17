@@ -50,6 +50,14 @@ function tsToMs(val: unknown): number {
   return 0;
 }
 
+function sanitizePhotoUrl(url?: string): string {
+  const trimmed = (url ?? '').trim();
+  if (trimmed.startsWith('https://') && trimmed.length <= 500) {
+    return trimmed;
+  }
+  return '';
+}
+
 function mapGroupDocData(groupId: string, d: Record<string, unknown>): ClubGroup {
   return {
     groupId: String(d.groupId ?? groupId),
@@ -218,12 +226,39 @@ export function subscribeMyMemberProfile(
         label: String(d.label ?? ''),
         role: d.role === 'owner' ? 'owner' : 'member',
         inviteId: String(d.inviteId ?? ''),
+        photoURL: typeof d.photoURL === 'string' && d.photoURL ? d.photoURL : undefined,
         joinedAtMs: tsToMs(d.joinedAt),
         updatedAtMs: tsToMs(d.updatedAt),
       });
     },
     (err) => handleFirestoreError(err, OperationType.GET, path),
   );
+}
+
+export async function syncMyMemberProfileInFirestore(
+  groupId: string,
+  user: UserProfile,
+  currentMember: GroupMember,
+): Promise<void> {
+  const cleanName = (
+    user.displayName?.trim() ||
+    normalizeEmail(user.email).split('@')[0] ||
+    currentMember.displayName
+  ).slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX);
+  const cleanPhoto = sanitizePhotoUrl(user.photoURL);
+  const currentPhoto = currentMember.photoURL ?? '';
+  if (cleanName === currentMember.displayName && cleanPhoto === currentPhoto) {
+    return;
+  }
+  try {
+    await updateDoc(doc(db, 'groups', groupId, 'members', user.uid), {
+      displayName: cleanName,
+      photoURL: cleanPhoto,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal profile sync
+  }
 }
 
 export function subscribeGroupMembersAsOwner(
@@ -247,6 +282,7 @@ export function subscribeGroupMembersAsOwner(
           label: String(d.label ?? ''),
           role: d.role === 'owner' ? 'owner' : 'member',
           inviteId: String(d.inviteId ?? ''),
+          photoURL: typeof d.photoURL === 'string' && d.photoURL ? d.photoURL : undefined,
           joinedAtMs: tsToMs(d.joinedAt),
           updatedAtMs: tsToMs(d.updatedAt),
         };
@@ -466,6 +502,7 @@ export async function createGroupInFirestore(
     label: '代表・顧問',
     role: 'owner',
     inviteId: 'owner_bootstrap',
+    photoURL: sanitizePhotoUrl(user.photoURL),
     joinedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -588,6 +625,7 @@ export async function acceptInviteInFirestore(
     label: invite.label || '',
     role: 'member',
     inviteId: invite.inviteId,
+    photoURL: sanitizePhotoUrl(user.photoURL),
     joinedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -788,6 +826,69 @@ export async function closeSessionInFirestore(groupId: string, sessionId: string
   }
 }
 
+export async function createManualAttendanceSessionInFirestore(
+  group: ClubGroup,
+  ownerUid: string,
+  title: string,
+): Promise<AttendanceSession> {
+  const sessionId = generateSafeId('sess');
+  const activeToken = generateSecurityToken(8);
+  const nowMs = Date.now();
+  const dateKey = formatDateKey(new Date(nowMs));
+  const cleanTitle = title.trim().slice(0, BLUEPRINT_LIMITS.SESSION_TITLE_MAX) || `手動出席 (${dateKey})`;
+  const expiresAtMs = nowMs + 60_000;
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'groups', group.groupId, 'sessions', sessionId), {
+    sessionId,
+    groupId: group.groupId,
+    groupOwnerId: ownerUid,
+    title: cleanTitle,
+    dateKey,
+    status: 'closed',
+    activeToken,
+    previousToken: '',
+    tokenExpiresAt: Timestamp.fromMillis(expiresAtMs),
+    rotationSeconds: 30,
+    lateAfterMs: 0,
+    requireLocation: false,
+    locationLat: 35.0,
+    locationLng: 139.0,
+    locationRadiusMeters: 150,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(db, 'groups', group.groupId), {
+    totalSessions: increment(1),
+    updatedAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+    return {
+      sessionId,
+      groupId: group.groupId,
+      groupOwnerId: ownerUid,
+      title: cleanTitle,
+      dateKey,
+      status: 'closed',
+      activeToken,
+      previousToken: '',
+      tokenExpiresAtMs: expiresAtMs,
+      rotationSeconds: 30,
+      lateAfterMs: 0,
+      requireLocation: false,
+      locationLat: 35.0,
+      locationLng: 139.0,
+      locationRadiusMeters: 150,
+      createdAtMs: nowMs,
+      updatedAtMs: nowMs,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `groups/${group.groupId}/sessions/${sessionId}`);
+  }
+}
+
 export async function checkInWithQrInFirestore(
   user: UserProfile,
   payload: { groupId: string; sessionId: string; token: string },
@@ -798,9 +899,33 @@ export async function checkInWithQrInFirestore(
   const sessRef = doc(db, 'groups', payload.groupId, 'sessions', payload.sessionId);
   let sessSnap;
   try {
-    sessSnap = await getDoc(sessRef);
+    sessSnap = await getDocFromServer(sessRef);
   } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `groups/${payload.groupId}/sessions/${payload.sessionId}`);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+      const memberExists = await verifyMemberExistsOnServer(payload.groupId, user.uid);
+      if (memberExists === false) {
+        void removeMembershipIndexInFirestore(user.uid, payload.groupId).catch(() => {});
+        throw new Error('このクラスのメンバー登録が確認できないため出席を記録できません。招待用QRコードからクラスに参加してください。');
+      }
+      if (memberExists === true) {
+        try {
+          sessSnap = await getDoc(sessRef);
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, OperationType.GET, `groups/${payload.groupId}/sessions/${payload.sessionId}`);
+        }
+      } else {
+        handleFirestoreError(err, OperationType.GET, `groups/${payload.groupId}/sessions/${payload.sessionId}`);
+      }
+    } else if (msg.includes('offline') || msg.includes('unavailable')) {
+      try {
+        sessSnap = await getDoc(sessRef);
+      } catch (cacheErr) {
+        handleFirestoreError(cacheErr, OperationType.GET, `groups/${payload.groupId}/sessions/${payload.sessionId}`);
+      }
+    } else {
+      handleFirestoreError(err, OperationType.GET, `groups/${payload.groupId}/sessions/${payload.sessionId}`);
+    }
   }
 
   if (!sessSnap.exists()) {
@@ -831,20 +956,36 @@ export async function checkInWithQrInFirestore(
 
   const attendanceId = `${payload.sessionId}_${user.uid}`;
   const attRef = doc(db, 'groups', payload.groupId, 'attendance', attendanceId);
-  const existingAtt = await getDoc(attRef);
+  let existingAtt;
+  try {
+    existingAtt = await getDocFromServer(attRef);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('offline') || msg.includes('unavailable')) {
+      try {
+        existingAtt = await getDoc(attRef);
+      } catch (cacheErr) {
+        handleFirestoreError(cacheErr, OperationType.GET, `groups/${payload.groupId}/attendance/${attendanceId}`);
+      }
+    } else {
+      handleFirestoreError(err, OperationType.GET, `groups/${payload.groupId}/attendance/${attendanceId}`);
+    }
+  }
   if (existingAtt.exists()) {
     throw new Error('この活動の出席はすでに記録済みです。');
   }
 
+  const group = await fetchGroupByIdSafe(payload.groupId);
+  const authoritativeOwnerId = group?.ownerId || String(s.groupOwnerId);
   const status = resolveAttendanceStatus(Date.now(), Number(s.lateAfterMs ?? 0));
   const emailLower = normalizeEmail(user.email);
-  const displayName = (user.displayName || emailLower.split('@')[0] || 'メンバー').slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX);
+  const displayName = (user.displayName?.trim() || emailLower.split('@')[0] || 'メンバー').slice(0, BLUEPRINT_LIMITS.DISPLAY_NAME_MAX);
 
   try {
     await setDoc(attRef, {
       attendanceId,
       groupId: payload.groupId,
-      groupOwnerId: String(s.groupOwnerId),
+      groupOwnerId: authoritativeOwnerId,
       sessionId: payload.sessionId,
       sessionTitle: String(s.title),
       dateKey: String(s.dateKey),
@@ -860,6 +1001,36 @@ export async function checkInWithQrInFirestore(
     });
     return { status, sessionTitle: String(s.title) };
   } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes('permission-denied') || msg.includes('Missing or insufficient permissions')) {
+      const memberExists = await verifyMemberExistsOnServer(payload.groupId, user.uid);
+      if (memberExists === false) {
+        void removeMembershipIndexInFirestore(user.uid, payload.groupId).catch(() => {});
+        throw new Error('このクラスのメンバー登録が確認できません。招待用QRコードから再参加してください。');
+      }
+      try {
+        const [latestAtt, latestSess] = await Promise.all([
+          getDocFromServer(attRef).catch(() => null),
+          getDocFromServer(sessRef).catch(() => null),
+        ]);
+        if (latestAtt?.exists()) {
+          throw new Error('この活動の出席はすでに記録済みです。');
+        }
+        if (latestSess?.exists()) {
+          const ls = latestSess.data();
+          if (ls.status !== 'active') {
+            throw new Error('この出席受付は終了しています。');
+          }
+          if (tokenUpper !== ls.activeToken && tokenUpper !== ls.previousToken) {
+            throw new Error('QRコードが更新されました。画面上の最新QRコードをもう一度読み取ってください。');
+          }
+        }
+      } catch (diagnosticErr) {
+        if (diagnosticErr instanceof Error && !diagnosticErr.message.includes('permission')) {
+          throw diagnosticErr;
+        }
+      }
+    }
     handleFirestoreError(err, OperationType.CREATE, `groups/${payload.groupId}/attendance/${attendanceId}`);
   }
 }
@@ -904,6 +1075,19 @@ export async function upsertAttendanceByOwnerInFirestore(
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `groups/${groupId}/attendance/${attendanceId}`);
+  }
+}
+
+export async function deleteAttendanceByOwnerInFirestore(
+  groupId: string,
+  sessionId: string,
+  memberUid: string,
+): Promise<void> {
+  const attendanceId = `${sessionId}_${memberUid}`;
+  try {
+    await deleteDoc(doc(db, 'groups', groupId, 'attendance', attendanceId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `groups/${groupId}/attendance/${attendanceId}`);
   }
 }
 
@@ -1090,6 +1274,7 @@ export async function joinGroupWithTokenInFirestore(
     label: '',
     role: 'member',
     inviteId: info.joinToken,
+    photoURL: sanitizePhotoUrl(user.photoURL),
     joinedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });

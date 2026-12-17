@@ -52,6 +52,7 @@ export interface GroupMember {
   label: string;
   role: MemberRole;
   inviteId: string;
+  photoURL?: string;
   joinedAtMs: number;
   updatedAtMs: number;
 }

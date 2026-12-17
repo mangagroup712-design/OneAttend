@@ -232,7 +232,7 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
   }, [activeSession, nowMs]);
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col max-w-6xl w-full mx-auto">
+    <div className="flex-1 min-h-0 flex flex-col max-w-[1700px] w-full mx-auto px-2 sm:px-4">
       {activeSession ? (
         <div className="flex-1 min-h-0 flex flex-col gap-3">
           {/* Compact Single-Row Top Bar */}
@@ -300,7 +300,7 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
               <div className="w-full flex-1 min-h-0 flex items-center justify-center">
                 <QrCodeDisplay
                   value={qrPayload}
-                  size={380}
+                  size={760}
                   responsive
                   label={`${activeSession.title} の出席QRコード`}
                 />
@@ -382,7 +382,7 @@ export function QrKioskPanel({ onBack, onOpenManage }: QrKioskPanelProps = {}) {
               <div
                 data-testid="digital-clock-time"
                 data-late-state={isPastLateCutoff ? 'late' : 'on-time'}
-                className={`font-mono tabular-nums font-bold leading-none tracking-tight select-none transition-colors duration-200 text-[clamp(2.5rem,min(11vw,8dvh),4.5rem)] lg:text-[clamp(2.75rem,min(6.8vw,11dvh),6.25rem)] ${
+                className={`font-mono tabular-nums font-bold leading-none tracking-tight select-none transition-colors duration-200 text-[clamp(2.5rem,min(11vw,8dvh),4.5rem)] lg:text-[clamp(3.5rem,min(8.5vw,14dvh),9rem)] ${
                   isPastLateCutoff ? 'text-[#dc2626]' : 'text-[color:var(--ink)]'
                 }`}
               >

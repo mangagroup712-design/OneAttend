@@ -54,7 +54,7 @@ export function QrCodeDisplay({
   if (responsive) {
     return (
       <div
-        className="h-full max-h-[420px] max-w-full w-auto aspect-square flex items-center justify-center bg-white border border-[color:color-mix(in_srgb,var(--ink)_14%,transparent)] rounded-2xl p-2.5 sm:p-4"
+        className="h-full max-h-[min(74dvh,780px)] max-w-full w-auto aspect-square flex items-center justify-center bg-white border border-[color:color-mix(in_srgb,var(--ink)_14%,transparent)] rounded-2xl p-2.5 sm:p-4"
         role="img"
         aria-label={label}
         data-testid="qr-code-display"

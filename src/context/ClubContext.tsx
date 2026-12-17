@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import { auth, googleProvider } from '../lib/firebase';
 import {
@@ -430,6 +430,8 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     [fbManageableGroupOwners],
   );
 
+  const fbManageableGroupOwnersRef = useRef(fbManageableGroupOwners);
+  fbManageableGroupOwnersRef.current = fbManageableGroupOwners;
   useEffect(() => {
     if (isDemoMode || !authReady || !fbUid || !fbManageableGroupIdsKey) {
       setFbActiveSessionByGroup({});
@@ -439,16 +441,21 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
     const unsubs = ids.map((gid) =>
       subscribeActiveSessionForGroup(
         gid,
-        fbManageableGroupOwners.get(gid) ?? fbUid,
+        fbManageableGroupOwnersRef.current.get(gid) ?? fbUid,
         (hasActive) => {
-          setFbActiveSessionByGroup((prev) => ({ ...prev, [gid]: hasActive }));
+          setFbActiveSessionByGroup((prev) =>
+            prev[gid] === hasActive ? prev : { ...prev, [gid]: hasActive },
+          );
         },
       ),
     );
     return () => {
       for (const u of unsubs) u();
     };
-  }, [isDemoMode, authReady, fbUid, fbManageableGroupIdsKey, fbManageableGroupOwners]);
+    // Depend on the id key only: the owners Map identity changes whenever
+    // any group doc updates, and resubscribing on every change could drop
+    // the active-session state (terminal-started sessions looked inactive).
+  }, [isDemoMode, authReady, fbUid, fbManageableGroupIdsKey]);
 
   // Subscribe to active group & member profile in Firebase mode
   useEffect(() => {
@@ -602,7 +609,15 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
   ]);
 
   const activeSessionByGroup = useMemo<Record<string, boolean>>(() => {
-    if (!isDemoMode) return fbActiveSessionByGroup;
+    if (!isDemoMode) {
+      // Merge the active group's own session list as a second source, so a
+      // session started from a terminal shows as receiving even if the
+      // per-group subscription has not delivered yet.
+      if (fbActiveGroupId && fbSessions.some((sess) => sess.status === 'active')) {
+        return { ...fbActiveSessionByGroup, [fbActiveGroupId]: true };
+      }
+      return fbActiveSessionByGroup;
+    }
     const map: Record<string, boolean> = {};
     for (const g of groups) {
       map[g.groupId] = (demoState.sessionsByGroup[g.groupId] ?? []).some(
@@ -610,7 +625,7 @@ export function ClubProvider({ children }: { children: React.ReactNode }) {
       );
     }
     return map;
-  }, [isDemoMode, fbActiveSessionByGroup, groups, demoState.sessionsByGroup]);
+  }, [isDemoMode, fbActiveSessionByGroup, fbActiveGroupId, fbSessions, groups, demoState.sessionsByGroup]);
 
   const anyActiveDemoSession = useMemo<AttendanceSession | null>(() => {
     if (!isDemoMode) return null;

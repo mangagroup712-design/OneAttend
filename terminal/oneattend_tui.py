@@ -267,10 +267,18 @@ def addstr(win, y: int, x: int, text: str, attr: int = 0, max_width: int | None 
         avail = min(avail, max_width)
     if avail <= 0:
         return
-    try:
-        win.addstr(y, x, clip_width(text, avail), attr)
-    except curses.error:
-        pass
+    # Draw character by character: windows-curses (PDCurses) truncates
+    # strings containing wide characters when drawn in one addstr call.
+    col = x
+    for ch in clip_width(text, avail):
+        w = 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+        if col + w > x + avail:
+            break
+        try:
+            win.addstr(y, col, ch, attr)
+        except curses.error:
+            pass
+        col += w
 
 
 def addstr_center(win, y: int, x: int, width: int, text: str, attr: int = 0) -> None:
